@@ -61,6 +61,7 @@ namespace mycena {
   void delete_group(string group_id);
   sequence<ChatMessage> group_chat_history(string group_id, u32 limit);
 
+  [Throws=MycenaException]
   void post_bulletin(string scope, string title, string body, u64 ttl_secs, string? geohash);
   sequence<BulletinPost> bulletins_for_scope(string scope);
   sequence<string> get_bulletin_subscriptions();
@@ -78,6 +79,7 @@ namespace mycena {
   boolean is_crisis_mode_active();
   void refresh_crisis_auto(boolean internet_reachable, string? local_geohash_prefix);
   void set_local_geohash_prefix(string? prefix);
+  [Throws=MycenaException]
   void post_resource_map(string geohash, string category, string description, u64 ttl_secs);
   sequence<ResourceMapEntry> list_resource_map_entries();
   [Throws=MycenaException]
@@ -167,6 +169,7 @@ namespace mycena {
   string wallet_address();
   WalletBalance wallet_balance();
   sequence<VoucherRiskInfo> wallet_voucher_risks();
+  [Throws=MycenaException]
   void send_transaction(string to_address, u64 amount_muon, string? memo);
   sequence<TxInfo> wallet_recent_transactions(u32 limit);
   void request_faucet();

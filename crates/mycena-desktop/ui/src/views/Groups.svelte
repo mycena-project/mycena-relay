@@ -43,16 +43,25 @@
 
   async function send() {
     if (!input.trim() || !selectedId) return;
-    await invoke("send_group_message", { groupId: selectedId, body: input });
-    input = "";
+    status = "";
+    try {
+      await invoke("send_group_message", { groupId: selectedId, body: input });
+      input = "";
+    } catch (e) {
+      status = `Message not sent: ${e}`;
+    }
     await refresh();
   }
 
   async function removeGroup() {
     if (!selectedId) return;
-    await invoke("delete_group", { groupId: selectedId });
-    selectedId = "";
-    exportJson = "";
+    try {
+      await invoke("delete_group", { groupId: selectedId });
+      selectedId = "";
+      exportJson = "";
+    } catch (e) {
+      status = `Could not delete group: ${e}`;
+    }
     await refresh();
   }
 

@@ -117,7 +117,7 @@ pub fn is_essential_gossip_scope(scope: &str) -> bool {
 }
 
 pub fn is_background_gossip_scope(scope: &str) -> bool {
-    scope.starts_with("mycena/coin/v1")
+    scope.starts_with(crate::protocol::COIN_GOSSIP_SCOPE)
         || scope == "mycena/appstore/v1"
         || scope.starts_with("mycena/appstore/bundles")
 }

@@ -12,12 +12,17 @@ Early public beta — coordinate with the main [Mycena](https://github.com/mycen
 
 ## Development
 
+Same checks as CI (`.github/workflows/ci.yml`):
+
 ```bash
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy -p mycena-relay -p mycena-core -p mycena-node --all-targets -- -D warnings
+cargo test -p mycena-relay -p mycena-core -p mycena-node
+./scripts/check-dependencies.sh
 cargo run -p mycena-relay
 ```
+
+Code changes to any crate, including `mycena-relay`, belong in the Mycena repo first; this repo receives them through `scripts/sync-relay-repo.sh`.
 
 ## Sync from Mycena
 

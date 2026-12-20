@@ -17,17 +17,24 @@
     pending = bal.pending_muon ?? 0;
   }
 
+  let sendError = $state("");
+
   async function send() {
     if (!toAddress || !amount) return;
-    await invoke("wallet_send", {
-      toAddress,
-      amountMuon: Number(amount),
-      feeMuon: 1000,
-      memo: memo || null
-    });
-    toAddress = "";
-    memo = "";
-    amount = 0;
+    sendError = "";
+    try {
+      await invoke("wallet_send", {
+        toAddress,
+        amountMuon: Number(amount),
+        feeMuon: 1000,
+        memo: memo || null
+      });
+      toAddress = "";
+      memo = "";
+      amount = 0;
+    } catch (e) {
+      sendError = `Payment not sent: ${e}`;
+    }
     await refresh();
   }
 
@@ -54,10 +61,14 @@
     <input bind:value={amount} type="number" min="1" placeholder="Amount (muon)" />
     <input bind:value={memo} placeholder="Memo (optional)" />
     <button onclick={send}>Send Payment</button>
+    {#if sendError}
+      <p class="error" role="alert">{sendError}</p>
+    {/if}
   </section>
 </div>
 
 <style>
+  .error { color: #b45309; margin: 0; }
   .wallet { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px; }
   section { border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
   .mono { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }

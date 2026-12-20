@@ -47,7 +47,7 @@ impl CoinTransport for CliCoinTransport {
         let payload = AppMessage::encode_coin_payload(&coin_inner)?;
         self.handle
             .mesh_broadcast(
-                "mycena/coin".to_string(),
+                mycena_l0_facade::protocol::COIN_GOSSIP_SCOPE.to_string(),
                 "coin:broadcast".to_string(),
                 payload,
                 OP_GOSSIP_BULLETIN_PUBLISH,
@@ -63,7 +63,7 @@ impl CoinTransport for CliCoinTransport {
         let payload = AppMessage::encode_coin_payload(&coin_inner)?;
         self.handle
             .mesh_broadcast(
-                "mycena/coin".to_string(),
+                mycena_l0_facade::protocol::COIN_GOSSIP_SCOPE.to_string(),
                 format!("coin:direct:{to_peer}"),
                 payload,
                 OP_GOSSIP_BULLETIN_PUBLISH,

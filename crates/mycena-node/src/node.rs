@@ -54,7 +54,7 @@ type E2eEncryptReply = tokio::sync::oneshot::Sender<anyhow::Result<(Vec<u8>, u8)
 /// Scopes subscribed on the libp2p gossip layer at node startup.
 pub const SYSTEM_SCOPES: &[&str] = &[
     "mycena/chat",
-    "mycena/coin/v1",
+    mycena_core::protocol::COIN_GOSSIP_SCOPE,
     "mycena/appstore/v1",
     "mycena/identity/v1",
 ];

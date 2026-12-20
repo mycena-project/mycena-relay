@@ -807,7 +807,7 @@ impl CoinTransport for FfiCoinTransport {
         let payload = AppMessage::encode_coin_payload(&coin_inner)?;
         self.handle
             .mesh_broadcast(
-                "mycena/coin/v1".into(),
+                mycena_core::protocol::COIN_GOSSIP_SCOPE.into(),
                 "[coin]".into(),
                 payload,
                 OP_GOSSIP_BULLETIN_PUBLISH,
@@ -819,7 +819,7 @@ impl CoinTransport for FfiCoinTransport {
         let payload = AppMessage::encode_coin_payload(&coin_inner)?;
         self.handle
             .mesh_broadcast_coin_voucher(
-                "mycena/coin/v1".into(),
+                mycena_core::protocol::COIN_GOSSIP_SCOPE.into(),
                 "[coin]".into(),
                 payload,
                 OP_GOSSIP_BULLETIN_PUBLISH,
@@ -1590,15 +1590,16 @@ pub fn post_bulletin(
     body: String,
     ttl_secs: u64,
     geohash: Option<String>,
-) {
+) -> Result<(), MycenaException> {
     let state = state_arc();
     runtime().block_on(async {
         let state = state.read().await;
-        let _ = state
+        state
             .app_node
             .post_bulletin(scope, title, body, ttl_secs, geohash.as_deref())
-            .await;
-    });
+            .await
+            .map_err(host_err)
+    })
 }
 
 pub fn bulletins_for_scope(scope: String) -> Vec<BulletinPost> {
@@ -1693,7 +1694,9 @@ pub fn set_listen_sos(enabled: bool) {
     let state = state_arc();
     runtime().block_on(async {
         let state = state.read().await;
-        let _ = state.app_node.set_listen_sos(enabled).await;
+        if let Err(e) = state.app_node.set_listen_sos(enabled).await {
+            tracing::warn!("set_listen_sos failed: {e:#}");
+        }
     });
 }
 
@@ -1712,7 +1715,9 @@ pub fn set_crisis_manual_mode(mode: u8) {
     let state = state_arc();
     runtime().block_on(async {
         let state = state.read().await;
-        let _ = state.app_node.set_crisis_manual(manual).await;
+        if let Err(e) = state.app_node.set_crisis_manual(manual).await {
+            tracing::warn!("set_crisis_manual_mode failed: {e:#}");
+        }
     });
 }
 
@@ -1728,10 +1733,13 @@ pub fn refresh_crisis_auto(internet_reachable: bool, local_geohash_prefix: Optio
     let state = state_arc();
     runtime().block_on(async {
         let state = state.read().await;
-        let _ = state
+        if let Err(e) = state
             .app_node
             .refresh_crisis_auto(internet_reachable, local_geohash_prefix.as_deref())
-            .await;
+            .await
+        {
+            tracing::warn!("refresh_crisis_auto failed: {e:#}");
+        }
     });
 }
 
@@ -1739,22 +1747,31 @@ pub fn set_local_geohash_prefix(prefix: Option<String>) {
     let state = state_arc();
     runtime().block_on(async {
         let state = state.read().await;
-        let _ = state
+        if let Err(e) = state
             .app_node
             .set_local_geohash_prefix(prefix.as_deref())
-            .await;
+            .await
+        {
+            tracing::warn!("set_local_geohash_prefix failed: {e:#}");
+        }
     });
 }
 
-pub fn post_resource_map(geohash: String, category: String, description: String, ttl_secs: u64) {
+pub fn post_resource_map(
+    geohash: String,
+    category: String,
+    description: String,
+    ttl_secs: u64,
+) -> Result<(), MycenaException> {
     let state = state_arc();
     runtime().block_on(async {
         let state = state.read().await;
-        let _ = state
+        state
             .app_node
             .post_resource_map(&geohash, &category, &description, ttl_secs)
-            .await;
-    });
+            .await
+            .map_err(host_err)
+    })
 }
 
 pub fn post_volunteer_task(
@@ -2654,7 +2671,13 @@ pub fn wallet_voucher_risks() -> Vec<VoucherRiskInfo> {
     })
 }
 
-pub fn send_transaction(to_address: String, amount_muon: u64, memo: Option<String>) {
+/// Submits a MeshCoin transfer. Errors reach the host so wallets and mini-apps
+/// never report a payment as submitted when it was not.
+pub fn send_transaction(
+    to_address: String,
+    amount_muon: u64,
+    memo: Option<String>,
+) -> Result<(), MycenaException> {
     let state = state_arc();
     let res = runtime().block_on(async {
         let st = state.read().await;
@@ -2671,9 +2694,10 @@ pub fn send_transaction(to_address: String, amount_muon: u64, memo: Option<Strin
             )
             .await
     });
-    if let Err(e) = res {
+    res.map_err(|e| {
         tracing::warn!("send_transaction failed: {e:#}");
-    }
+        host_err(format!("{e:#}"))
+    })
 }
 
 pub fn wallet_recent_transactions(limit: u32) -> Vec<TxInfo> {

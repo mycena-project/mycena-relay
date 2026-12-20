@@ -27,16 +27,17 @@ Connections use Noise; the relay never sees message plaintext.
 | Endpoint | Access | Content |
 |---|---|---|
 | `GET /`, `GET /health` | public | `ok`, version |
-| `GET /status` | bearer token (`MYCENA_RELAY_STATUS_TOKEN`, ≥16 chars); 401 if unset | counts, peer id, uptime |
+| `GET /status` | bearer token (`MYCENA_RELAY_STATUS_TOKEN`, ≥16 chars, compared in constant time); 401 if unset | counts, peer id, uptime |
 | `GET /rendezvous` | **public by design** | peer IDs that opted in to rendezvous discovery **and** are connected now |
-| `POST /rendezvous/register`, `/unregister` | signed proof from the peer's libp2p key | adds/removes the caller |
+| `POST /rendezvous/register`, `/unregister` | signed proof from the peer's libp2p key; register only while connected to the relay (409 otherwise) | adds/removes the caller (10-minute lease, renewed every 45 s by nodes; at most 4096 peers, 503 when full) |
 
 Known weaknesses:
 
 - `/rendezvous` can be scraped by anyone. Only opted-in peers appear, but an
   observer can track when they are online. The opt-in UI must say so.
 - Rendezvous proofs have no nonce; a captured proof can be replayed for up to
-  5 minutes (it can only (un)register the same peer).
+  5 minutes (it can only (un)register the same peer, and only while that peer
+  is connected).
 - No HTTP rate limiting on port 8080.
 
 ## Abuse limits

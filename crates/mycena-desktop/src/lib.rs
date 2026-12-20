@@ -247,7 +247,7 @@ impl CoinTransport for DesktopCoinTransport {
         let payload = AppMessage::encode_coin_payload(&coin_inner)?;
         self.handle
             .mesh_broadcast(
-                "mycena/coin".to_string(),
+                mycena_l0_facade::protocol::COIN_GOSSIP_SCOPE.to_string(),
                 "coin:broadcast".to_string(),
                 payload,
                 OP_GOSSIP_BULLETIN_PUBLISH,
@@ -259,7 +259,7 @@ impl CoinTransport for DesktopCoinTransport {
         let payload = AppMessage::encode_coin_payload(&coin_inner)?;
         self.handle
             .mesh_broadcast_coin_voucher(
-                "mycena/coin".to_string(),
+                mycena_l0_facade::protocol::COIN_GOSSIP_SCOPE.to_string(),
                 "coin:broadcast".to_string(),
                 payload,
                 OP_GOSSIP_BULLETIN_PUBLISH,

@@ -110,7 +110,7 @@ async fn main() -> anyhow::Result<()> {
     let reservations = Arc::new(AtomicU64::new(0));
 
     let connected_peers = Arc::new(RwLock::new(HashSet::new()));
-    let rendezvous_opt_in = Arc::new(RwLock::new(HashSet::new()));
+    let rendezvous_opt_in = Arc::new(RwLock::new(status_http::RendezvousLeases::new()));
     let status_token = args
         .status_token
         .or_else(|| std::env::var("MYCENA_RELAY_STATUS_TOKEN").ok())
@@ -243,8 +243,12 @@ async fn main() -> anyhow::Result<()> {
                 atomic_saturating_sub(&connections);
                 // Only forget the peer when its last connection is gone.
                 if num_established == 0 {
-                    write_rwlock_or_recover(&connected_peers, "relay connected_peers")
-                        .remove(&peer_id.to_string());
+                    let id = peer_id.to_string();
+                    write_rwlock_or_recover(&connected_peers, "relay connected_peers").remove(&id);
+                    // A disconnected peer is never listed; drop its lease too so the
+                    // table only holds peers that are (or just were) connected.
+                    write_rwlock_or_recover(&rendezvous_opt_in, "relay rendezvous_opt_in")
+                        .remove(&id);
                 }
                 tracing::debug!("- {peer_id} ({})", connections.load(Ordering::Relaxed));
             }
@@ -256,6 +260,12 @@ async fn main() -> anyhow::Result<()> {
                 } if !renewed => {
                     reservations.fetch_add(1, Ordering::Relaxed);
                     tracing::debug!("Reservation accepted: {src_peer_id}");
+                }
+                // Count down on both ways a reservation ends: expiry and the
+                // connection closing (the /status counter only went up before).
+                relay::Event::ReservationClosed { src_peer_id } => {
+                    atomic_saturating_sub(&reservations);
+                    tracing::debug!("Reservation closed: {src_peer_id}");
                 }
                 relay::Event::ReservationTimedOut { src_peer_id } => {
                     atomic_saturating_sub(&reservations);

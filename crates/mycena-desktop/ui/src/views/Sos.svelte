@@ -33,6 +33,9 @@
   let resources = $state([]);
   let saved = $state(false);
   let posting = $state(false);
+  // Last failed post; the Rust command returns an error, show it instead of nothing.
+  let postError = $state('');
+  let postErrorAt = $state('');
 
   async function refreshCrisisAuto() {
     const settings = await invoke('get_settings');
@@ -70,6 +73,7 @@
   async function postSos() {
     if (!geohash.trim() || !message.trim()) return;
     posting = true;
+    postError = '';
     try {
       await invoke('post_sos', {
         geohash: geohash.trim(),
@@ -78,6 +82,9 @@
       });
       message = '';
       await refresh();
+    } catch (e) {
+      postError = `SOS not sent: ${e}`;
+      postErrorAt = 'sos';
     } finally {
       posting = false;
     }
@@ -86,6 +93,7 @@
   async function postResource() {
     if (!geohash.trim() || !resourceDescription.trim()) return;
     posting = true;
+    postError = '';
     try {
       await invoke('post_resource_map', {
         geohash: geohash.trim(),
@@ -95,6 +103,9 @@
       });
       resourceDescription = '';
       await refresh();
+    } catch (e) {
+      postError = `Resource not posted: ${e}`;
+      postErrorAt = 'resource';
     } finally {
       posting = false;
     }
@@ -103,6 +114,7 @@
   async function postVolunteerTask() {
     if (!geohash.trim() || !volunteerDescription.trim()) return;
     posting = true;
+    postError = '';
     try {
       await invoke('post_volunteer_task', {
         geohash: geohash.trim(),
@@ -113,6 +125,9 @@
       });
       volunteerDescription = '';
       await refresh();
+    } catch (e) {
+      postError = `Task not posted: ${e}`;
+      postErrorAt = 'volunteer';
     } finally {
       posting = false;
     }
@@ -120,9 +135,13 @@
 
   async function claimVolunteerTask(taskId) {
     posting = true;
+    postError = '';
     try {
       await invoke('claim_volunteer_task', { taskId });
       await refresh();
+    } catch (e) {
+      postError = `Task not claimed: ${e}`;
+      postErrorAt = 'volunteer';
     } finally {
       posting = false;
     }
@@ -197,6 +216,9 @@
     <button type="button" class="primary" disabled={posting} onclick={postSos}>
       {posting ? 'Posting…' : 'Post SOS (1 hour)'}
     </button>
+    {#if postError && postErrorAt === 'sos'}
+      <p class="error" role="alert">{postError}</p>
+    {/if}
   </section>
 
   <section>
@@ -240,6 +262,9 @@
     <button type="button" class="primary" disabled={posting} onclick={postResource}>
       {posting ? 'Posting…' : 'Report resource (6 hours)'}
     </button>
+    {#if postError && postErrorAt === 'resource'}
+      <p class="error" role="alert">{postError}</p>
+    {/if}
   </section>
 
   <section>
@@ -280,6 +305,9 @@
     <button type="button" class="primary" disabled={posting} onclick={postVolunteerTask}>
       {posting ? 'Posting…' : 'Post volunteer task (12 hours)'}
     </button>
+    {#if postError && postErrorAt === 'volunteer'}
+      <p class="error" role="alert">{postError}</p>
+    {/if}
   </section>
 
   <section>
@@ -318,6 +346,10 @@
 </div>
 
 <style>
+  .error {
+    color: #b45309;
+    margin: 0;
+  }
   .sos {
     padding: 16px;
     max-width: 640px;

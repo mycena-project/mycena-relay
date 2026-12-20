@@ -29,7 +29,14 @@ jobs:
             exit 0
           fi
           FLY_APP="$(grep -m1 '^app = ' deploy/relay/fly.toml | sed 's/^app = "\(.*\)".*/\1/')"
-          if ! fly secrets list -a "$FLY_APP" 2>/dev/null | grep -q 'MYCENA_STORAGE_KEY'; then
+          # setup-flyctl installs `flyctl` only (no `fly` alias). Keep stderr
+          # visible so a CLI or token error is not mistaken for a missing secret.
+          if ! SECRETS="$(flyctl secrets list -a "$FLY_APP" 2>&1)"; then
+            echo "::error::flyctl secrets list failed (token or CLI problem), not deploying:"
+            echo "$SECRETS"
+            exit 1
+          fi
+          if ! grep -q 'MYCENA_STORAGE_KEY' <<<"$SECRETS"; then
             echo "::error::MYCENA_STORAGE_KEY is not set on Fly app \"$FLY_APP\"."
             echo "Without it the libp2p peer ID changes on redeploy (bootstrap clients break)."
             echo "One-time: fly secrets set MYCENA_STORAGE_KEY=\"\$(openssl rand -hex 32)\" -a $FLY_APP"

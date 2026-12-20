@@ -667,7 +667,10 @@ fn build_default_manifest() -> anyhow::Result<RelayRegistryManifest> {
             operator_label: relay.operator_label,
             region: relay.region,
             registered_at_ms,
-            catalog_only: false,
+            // Slots with live: false are address reservations for future operators.
+            // They stay in the catalog, but clients must not dial them or put them
+            // in a contact QR. Only the operated relay answers today.
+            catalog_only: !relay.live,
             asn: relay.asn,
             first_observed_at_ms,
             operator_contact: relay.operator_contact,
@@ -769,17 +772,24 @@ mod tests {
                 .any(|a| a.contains(crate::standard_bootstrap::RELAY_PEER_ID)),
             "production relay must be dialable"
         );
+        let live = STANDARD_BOOTSTRAP_RELAYS.iter().filter(|r| r.live).count();
+        assert_eq!(addrs.len(), live * 4, "only live slots are dialable");
+        let all = manifest.bootstrap_multiaddrs(true).unwrap();
         assert!(
-            addrs.len() >= STANDARD_BOOTSTRAP_RELAYS.len() * 2,
-            "each slot should contribute ip4 + dns4 tcp paths"
+            all.len() >= STANDARD_BOOTSTRAP_RELAYS.len() * 2,
+            "catalog keeps every reserved slot"
         );
     }
 
     #[test]
     fn catalog_only_excluded_by_default() {
         let manifest = RelayRegistryManifest::default_embedded();
+        let live = STANDARD_BOOTSTRAP_RELAYS.iter().filter(|r| r.live).count();
         let without = manifest.bootstrap_multiaddrs(false).unwrap();
-        assert_eq!(without.len(), manifest.registrations.len() * 4);
+        let with = manifest.bootstrap_multiaddrs(true).unwrap();
+        assert_eq!(without.len(), live * 4);
+        assert_eq!(with.len(), manifest.registrations.len() * 4);
+        assert!(without.iter().all(|a| !a.contains("/ip4/243.")));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use libp2p::{
     tcp, yamux, Multiaddr, PeerId, SwarmBuilder,
 };
 use mycena_core::ble_multiaddr::is_ble_multiaddr;
-use mycena_core::bootstrap::peer_id_from_parsed_multiaddr;
+use mycena_core::bootstrap::{dial_target_peer_id, peer_id_from_parsed_multiaddr};
 use mycena_core::data::now_ms;
 use mycena_core::mesh_profile::MeshProfile;
 use mycena_core::rate_limit::FixedWindowRateLimiter;
@@ -186,6 +186,8 @@ pub struct Libp2pTransport {
     connectivity_mode: ConnectivityMode,
     /// Throttle redials to stale LAN addrs (e.g. phone in flight mode).
     last_lan_dial: HashMap<String, Instant>,
+    /// Collapse a burst of default-network callbacks into one reconnect.
+    last_network_change: Option<Instant>,
 }
 
 /// Delay circuit dials until the relay client has finished reservation setup.
@@ -250,6 +252,9 @@ impl Libp2pTransport {
                     mesh_profile_for_behaviour,
                 ))
             })?
+            // Default idle timeout is 10s. The relay uses the same default and
+            // only keeps a reservation while the TCP connection stays up.
+            .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(Duration::from_secs(120)))
             .build();
 
         swarm.listen_on(listen_addr)?;
@@ -305,6 +310,7 @@ impl Libp2pTransport {
             webrtc: BearerWebRtcRouter::new(),
             connectivity_mode: initial_connectivity,
             last_lan_dial: HashMap::new(),
+            last_network_change: None,
         };
         if transport.internet_dials_enabled() {
             transport.dial_all_bootstraps();
@@ -395,6 +401,9 @@ impl Libp2pTransport {
             return;
         }
         if self.relay_pool.len() <= 1 {
+            // The live pool is a single relay. Rotating would dial nothing, so
+            // the reservation would stay down after Wi-Fi hands off to mobile data.
+            self.redial_active_relay();
             return;
         }
         let prev = self.active_relay_index;
@@ -607,7 +616,9 @@ impl Libp2pTransport {
             if !Self::is_circuit_dial(&addr) {
                 continue;
             }
-            let Some(peer_id) = peer_id_from_parsed_multiaddr(&addr) else {
+            // The first /p2p/ on a circuit address is the relay. The peer to dial
+            // is the id after /p2p-circuit/.
+            let Some(peer_id) = dial_target_peer_id(&addr) else {
                 continue;
             };
             if peer_id == self.local_peer_id || self.is_known_relay_peer(&peer_id.to_string()) {
@@ -803,6 +814,71 @@ impl Libp2pTransport {
             }
         }
     }
+
+    fn redial_active_relay(&mut self) {
+        if !self.internet_dials_enabled() {
+            return;
+        }
+        let Some(entry) = self.relay_pool.entry(self.active_relay_index) else {
+            return;
+        };
+        let Ok(peer_id) = PeerId::from_str(&entry.peer_id) else {
+            return;
+        };
+        if self.swarm.is_connected(&peer_id) {
+            return;
+        }
+        let Ok(addr) = entry.tcp_multiaddr.parse::<Multiaddr>() else {
+            return;
+        };
+        match self.swarm.dial(addr) {
+            Ok(()) => tracing::info!("redialing relay {}", entry.tcp_multiaddr),
+            Err(error) => tracing::warn!("relay redial {}: {error}", entry.tcp_multiaddr),
+        }
+    }
+
+    /// Remember a relay circuit for `peer_id` and dial it when the reservation is up.
+    fn dial_contact_via_relay(&mut self, peer_id: PeerId) {
+        let Some(spec) = mycena_core::bootstrap::relay_circuit_multiaddr(&peer_id.to_string())
+        else {
+            return;
+        };
+        let Ok(addr) = spec.parse::<Multiaddr>() else {
+            return;
+        };
+        if !self.bootstrap_peers.contains(&addr) {
+            self.bootstrap_peers.push(addr.clone());
+            tracing::info!("queued relay circuit for {peer_id}");
+        }
+        if !self.relay_ready() || self.swarm.is_connected(&peer_id) {
+            return;
+        }
+        self.last_circuit_dial_attempt = Some(Instant::now());
+        match self.swarm.dial(addr.clone()) {
+            Ok(()) => tracing::info!("dialing relay circuit after direct link closed: {addr}"),
+            Err(error) => tracing::warn!("circuit redial {addr}: {error}"),
+        }
+    }
+
+    /// `listen_on` can return before the reservation is accepted. Retry instead of
+    /// staying dark until the relay TCP connection itself drops.
+    fn ensure_relay_reservation(&mut self) {
+        if !self.internet_dials_enabled() || !self.relay_connected() {
+            return;
+        }
+        if self.relay_reservation_confirmed {
+            return;
+        }
+        if self.relay_inbound_enabled
+            && self
+                .relay_inbound_since
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(8))
+        {
+            return;
+        }
+        self.relay_inbound_enabled = false;
+        self.enable_relay_inbound_listen();
+    }
 }
 
 #[async_trait::async_trait]
@@ -935,10 +1011,41 @@ impl MeshTransport for Libp2pTransport {
         self.try_deferred_circuit_dials();
     }
 
+    fn reconnect_after_network_change(&mut self) {
+        if self
+            .last_network_change
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.last_network_change = Some(Instant::now());
+        self.relay_inbound_enabled = false;
+        self.relay_inbound_since = None;
+        self.relay_reservation_confirmed = false;
+        self.last_circuit_dial_attempt = None;
+        let peers: Vec<PeerId> = self.swarm.connected_peers().copied().collect();
+        tracing::info!(
+            "network changed — closing {} connection(s) and redialing on the new interface",
+            peers.len()
+        );
+        if peers.is_empty() {
+            self.redial_active_relay();
+            return;
+        }
+        for peer in peers {
+            let _ = self.swarm.disconnect_peer_id(peer);
+        }
+    }
+
     fn try_deferred_circuit_dials(&mut self) {
         if !self.internet_dials_enabled() {
             return;
         }
+        if !self.relay_connected() {
+            self.redial_active_relay();
+            return;
+        }
+        self.ensure_relay_reservation();
         if !self.relay_ready() {
             return;
         }
@@ -1339,6 +1446,7 @@ impl Libp2pTransport {
                     .behaviour_mut()
                     .gossip
                     .remove_explicit_peer(&peer_id);
+                self.dial_contact_via_relay(peer_id);
                 return Ok(Some(TransportEvent::PeerDown {
                     peer_id: peer_id.to_string(),
                 }));
@@ -1527,5 +1635,60 @@ fn wire_message_bytes(message: &WireMessage) -> usize {
     match message {
         WireMessage::Data(msg) => msg.envelope.payload.len().saturating_add(msg.body.len()),
         other => bincode::serialize(other).map(|v| v.len()).unwrap_or(256),
+    }
+}
+
+#[cfg(test)]
+mod relay_idle_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use mycena_core::transport::MeshTransport;
+    use std::sync::atomic::AtomicBool;
+
+    /// The public relay used to drop this client's connection after its 10s idle
+    /// timeout, taking the circuit reservation with it. Needs network.
+    #[ignore = "dials the public mycena relay"]
+    #[tokio::test]
+    async fn public_relay_connection_outlives_idle_timeout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().to_str().expect("utf8 path");
+        let mut transport = Libp2pTransport::new(
+            "/ip4/0.0.0.0/tcp/0".parse().expect("listen"),
+            db,
+            Some(format!("{db}/identity")),
+            mycena_core::bootstrap::load_bootstrap_peers(db),
+            None,
+            None,
+            8,
+            false,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .expect("transport");
+        let relay = mycena_core::standard_bootstrap::RELAY_PEER_ID;
+        let deadline = Instant::now() + Duration::from_secs(22);
+        let mut connected_at: Option<Instant> = None;
+        while Instant::now() < deadline {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                ev = transport.next_event() => {
+                    let _ = ev;
+                }
+            }
+            if transport.is_peer_connected(relay) && connected_at.is_none() {
+                connected_at = Some(Instant::now());
+            }
+        }
+        let connected_at = connected_at.expect("connected to the public relay");
+        assert!(
+            connected_at.elapsed() >= Duration::from_secs(12),
+            "observed the relay for only {}s",
+            connected_at.elapsed().as_secs()
+        );
+        assert!(
+            transport.is_peer_connected(relay),
+            "relay connection dropped after {}s",
+            connected_at.elapsed().as_secs()
+        );
     }
 }

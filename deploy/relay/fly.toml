@@ -3,13 +3,22 @@ primary_region = "fra"
 
 # Docker image: root Dockerfile.relay (see scripts/deploy-relay-fly.sh / CI).
 [env]
-RUST_LOG = "info,mycena_relay=debug"
+# Peer IDs are logged at debug level only; keep production at info.
+RUST_LOG = "info"
+# Advertised in relay reservations (clients fail with NoAddressesInReservation
+# without them). Update when the dedicated IPv4 changes.
+MYCENA_RELAY_PUBLIC_IP = "168.220.93.128"
+MYCENA_RELAY_PUBLIC_DNS = "mycena-relay.fly.dev"
 # Stable libp2p identity on /data (no OS keyring on Fly). Set once:
 #   fly secrets set MYCENA_STORAGE_KEY="$(openssl rand -hex 32)" -a mycena-relay
 #
 # libp2p TCP/4001 requires a dedicated IPv4 (shared ingress breaks raw TCP/noise):
 #   fly ips allocate-v4 --yes -a mycena-relay
-# Bootstrap clients should dial the dedicated /ip4/… address (see bootstrap.rs).
+# Bootstrap clients should dial the dedicated /ip4/… address
+# (RELAY_IPV4 in crates/mycena-core/src/standard_bootstrap.rs).
+#
+# GET /status needs a bearer token; without it /status answers 401:
+#   fly secrets set MYCENA_RELAY_STATUS_TOKEN="$(openssl rand -hex 24)" -a mycena-relay
 
 # HTTP Health-Check (Port 8080 intern → 80/443 extern via Fly-Proxy)
 [[services]]

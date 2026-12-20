@@ -1,51 +1,56 @@
-# Mycena Security Model
+# Relay security notes
 
-## Transport security
+This page covers the **bootstrap relay** only. End-to-end encryption, the Double
+Ratchet, groups and mini-apps are documented in the main repository:
+[Mycena docs/SECURITY.md](https://github.com/mycena-project/Mycena/blob/main/docs/SECURITY.md)
+and [THREAT_MODEL.md](https://github.com/mycena-project/Mycena/blob/main/docs/THREAT_MODEL.md).
 
-All node-to-node connections use the Noise protocol (XX handshake pattern)
-with Ed25519 identity keys. Traffic is encrypted in transit.
+## What the relay is
 
-## Message authentication
+A libp2p node (`crates/mycena-relay`) that offers Circuit Relay v2, Kademlia
+(server mode), identify and ping on port 4001 (TCP + QUIC), plus a small HTTP
+surface on port 8080 (TLS terminated by Fly on 443).
 
-Every message carries an Ed25519 signature from the originating node.
-Relay nodes verify signatures before forwarding. Messages with invalid
-or missing signatures are dropped (for encrypted direct messages) or
-logged as warnings (for legacy unencrypted messages during transition).
+Connections use Noise; the relay never sees message plaintext.
 
-Signature scheme v1 covers: message ID, sender peer ID, recipient peer ID,
-payload, timestamp, TTL, priority, hop count, max hops.
+## What the relay sees
 
-## End-to-end encryption
+- IP addresses, ports and libp2p peer IDs of every connected node.
+- Which peers reserve circuits and which peers talk to each other through it
+  (source and destination peer ID, duration, bytes).
+- Logs: peer IDs are logged at `debug` level only. Production runs with
+  `RUST_LOG=info`. Fly keeps platform logs; retention is not yet audited
+  (see `docs/PRIVACY_ROADMAP.md` in the Mycena repo).
 
-Direct messages use X25519 ECDH key exchange with HKDF-SHA256 key derivation
-and ChaCha20-Poly1305 AEAD encryption. Group messages use a pre-shared
-symmetric key with ChaCha20-Poly1305.
+## HTTP endpoints
 
-**Limitation**: No forward secrecy. A stolen identity key allows decryption
-of all past intercepted messages. Forward secrecy (Double Ratchet) is
-planned for a future release.
+| Endpoint | Access | Content |
+|---|---|---|
+| `GET /`, `GET /health` | public | `ok`, version |
+| `GET /status` | bearer token (`MYCENA_RELAY_STATUS_TOKEN`, ≥16 chars); 401 if unset | counts, peer id, uptime |
+| `GET /rendezvous` | **public by design** | peer IDs that opted in to rendezvous discovery **and** are connected now |
+| `POST /rendezvous/register`, `/unregister` | signed proof from the peer's libp2p key | adds/removes the caller |
 
-## At-rest encryption
+Known weaknesses:
 
-Identity keys and encryption keys are stored encrypted at rest using
-ChaCha20-Poly1305 with a master key from:
+- `/rendezvous` can be scraped by anyone. Only opted-in peers appear, but an
+  observer can track when they are online. The opt-in UI must say so.
+- Rendezvous proofs have no nonce; a captured proof can be replayed for up to
+  5 minutes (it can only (un)register the same peer).
+- No HTTP rate limiting on port 8080.
 
-1. Android Keystore-backed preferences (Android, preferred)
-2. OS keyring (Desktop)
-3. Random per-device file-based key (fallback)
+## Abuse limits
 
-The fallback is weaker than the Keystore/keyring options but stronger
-than plaintext. Upgrade your OS to ensure keyring availability.
+- Reservations: 1024 total, 4 per peer, 1 h; rate-limited to 30 per peer per
+  2 min and 60 per IP per minute.
+- Circuits: 1024 total, 16 per peer, 5 min, 10 MiB each; same rate limits per
+  source peer / IP.
+- Idle connections close after 120 s.
 
-## Known limitations (beta)
+The relay runs on one 256 MB machine, so a determined attacker with many IPs can
+still exhaust it. It is a **single point of failure** for internet bootstrap
+today.
 
-- **No forward secrecy**: Static X25519 keys. Past messages can be
-  decrypted if the key is compromised.
-- **MeshCoin consensus**: The 3-witness model has no Sybil defense.
-  MeshCoin is experimental and has no real monetary value.
-- **Metadata**: Message sizes, timing, and routing patterns are visible
-  to relay nodes even though content is encrypted.
+## Reporting
 
-## Reporting vulnerabilities
-
-Please report security issues privately — see [SECURITY.md](../SECURITY.md) at the repository root.
+See [SECURITY.md](../SECURITY.md) in the repository root.

@@ -90,9 +90,11 @@ mod optional_secret {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     pub fn serialize<S: Serializer>(v: &Option<[u8; 32]>, s: S) -> Result<S::Ok, S::Error> {
+        // Must stay an Option. A bare slice starts with length 32, and bincode
+        // reads that byte as the option tag ("tag for enum is not valid, found 32").
         match v {
-            Some(b) => b.as_slice().serialize(s),
-            None => s.serialize_none(),
+            Some(b) => Some(b.as_slice()).serialize(s),
+            None => None::<&[u8]>.serialize(s),
         }
     }
 
@@ -788,6 +790,21 @@ mod tests {
         );
         assert!(decode_frame(&init).is_ok());
         assert!(decode_frame(b"MYRT2\0garbage").is_err());
+    }
+
+    #[test]
+    fn session_with_dh_secret_roundtrips_through_bincode() {
+        let alice = EncryptionKeypair::generate();
+        let bob = EncryptionKeypair::generate();
+        let bob_prekeys = LocalPrekeyStore::generate(&bob, 2);
+        let bundle = bob_prekeys.public_bundle(&bob);
+        let (session, _) =
+            RatchetSession::init_outbound("bob".into(), &alice, &bundle, b"hello").expect("init");
+        let bytes = bincode::serialize(&session).expect("serialize");
+        let loaded: RatchetSession = bincode::deserialize(&bytes).expect("deserialize");
+        assert_eq!(loaded.peer_id(), "bob");
+        let again = bincode::serialize(&loaded).expect("serialize again");
+        assert_eq!(bytes, again);
     }
 
     #[test]

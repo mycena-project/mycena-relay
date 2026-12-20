@@ -60,7 +60,7 @@ Fly has no OS keyring; without a fixed storage key the libp2p peer id changes on
 fly secrets set MYCENA_STORAGE_KEY="$(openssl rand -hex 32)" -a mycena-relay
 ```
 
-Identity is persisted on the mounted volume at `/data/.mycena-relay/identity`.
+Identity is persisted on the mounted volume at `/data/identity` (`--keypair-path` in `Dockerfile.relay`).
 
 ### 6. Dedicated IPv4 for libp2p TCP/UDP
 
@@ -70,11 +70,14 @@ Shared Fly ingress breaks raw libp2p Noise on port 4001. Allocate once:
 fly ips allocate-v4 --yes -a mycena-relay
 ```
 
-After deploy, update `crates/mycena-core/src/bootstrap.rs` (`RELAY_IPV4`, `RELAY_PEER_ID`, `BOOTSTRAP_PEERS`) from:
+After deploy, read the peer id from the startup log and update **in the Mycena repo** `crates/mycena-core/src/standard_bootstrap.rs` (`RELAY_IPV4`, `RELAY_PEER_ID` and the `eu-fly` slot's `ipv4` / `fixed_peer_id`). Also set `MYCENA_RELAY_PUBLIC_IP` in `deploy/relay/fly.toml` to the new address:
 
 ```bash
-curl -s https://mycena-relay.fly.dev/
+fly ips list -a mycena-relay
+fly logs --app mycena-relay | grep "Relay Peer ID"
 ```
+
+`GET /` and `/health` only return `ok` and the version; they do not show the peer id.
 
 Clients must dial the dedicated `/ip4/…` address, not `/dns4/mycena-relay.fly.dev/…`.
 

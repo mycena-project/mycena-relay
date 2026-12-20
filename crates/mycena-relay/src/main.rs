@@ -15,6 +15,7 @@ use mycena_l0_facade::protocol::IDENTIFY_PROTOCOL;
 use mycena_l1_facade::load_or_create_keypair_from_env;
 use status_http::{status_router, StatusState};
 use std::collections::HashSet;
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -39,12 +40,32 @@ struct Args {
     status_token: Option<String>,
 }
 
-#[derive(NetworkBehaviour)]
-struct RelayBehaviour {
-    relay: relay::Behaviour,
-    identify: identify::Behaviour,
-    ping: ping::Behaviour,
-    kad: kad::Behaviour<MemoryStore>,
+// Same rustc 1.100 `unreachable_code` false positive as `mycena-node`'s mesh
+// behaviour: the libp2p 0.47 derive emits `libp2p_core::util::unreachable` for
+// uninhabited protocol variants, and the new lint treats that call as dead.
+#[allow(unreachable_code)]
+mod relay_behaviour {
+    use super::*;
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct RelayBehaviour {
+        pub(super) relay: relay::Behaviour,
+        pub(super) identify: identify::Behaviour,
+        pub(super) ping: ping::Behaviour,
+        pub(super) kad: kad::Behaviour<MemoryStore>,
+    }
+}
+
+use relay_behaviour::{RelayBehaviour, RelayBehaviourEvent};
+
+const RATE_PER_PEER: NonZeroU32 = NonZeroU32::MIN.saturating_add(29); // 30
+const RATE_PER_IP: NonZeroU32 = NonZeroU32::MIN.saturating_add(59); // 60
+
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 fn atomic_saturating_sub(a: &AtomicU64) {
@@ -74,7 +95,16 @@ async fn main() -> anyhow::Result<()> {
     let local_peer_id = key.public().to_peer_id();
 
     info!("Relay Peer ID: {local_peer_id}");
-    info!("Bootstrap multiaddr: /dns4/mycena-relay.fly.dev/tcp/4001/p2p/{local_peer_id}");
+
+    // A reservation response without addresses is a hard client error
+    // (NoAddressesInReservation), and Fly does not tell the relay its public
+    // address. Deployments set MYCENA_RELAY_PUBLIC_IP / MYCENA_RELAY_PUBLIC_DNS
+    // (see fly.toml); local runs leave them unset and advertise nothing extra.
+    let public_ip = env_nonempty("MYCENA_RELAY_PUBLIC_IP");
+    let public_dns = env_nonempty("MYCENA_RELAY_PUBLIC_DNS");
+    if let Some(dns) = &public_dns {
+        info!("Bootstrap multiaddr: /dns4/{dns}/tcp/4001/p2p/{local_peer_id}");
+    }
 
     let connections = Arc::new(AtomicU64::new(0));
     let reservations = Arc::new(AtomicU64::new(0));
@@ -139,7 +169,14 @@ async fn main() -> anyhow::Result<()> {
                         max_circuit_duration: Duration::from_secs(300),
                         max_circuit_bytes: 10 * 1024 * 1024,
                         circuit_src_rate_limiters: vec![],
-                    },
+                    }
+                    // Without rate limits one host can fill all reservation
+                    // and circuit slots and take bootstrap down for everyone.
+                    // Values match libp2p's own defaults.
+                    .reservation_rate_per_peer(RATE_PER_PEER, Duration::from_secs(120))
+                    .reservation_rate_per_ip(RATE_PER_IP, Duration::from_secs(60))
+                    .circuit_src_per_peer(RATE_PER_PEER, Duration::from_secs(120))
+                    .circuit_src_per_ip(RATE_PER_IP, Duration::from_secs(60)),
                 ),
                 identify,
                 ping: ping::Behaviour::new(ping::Config::new()),
@@ -159,7 +196,30 @@ async fn main() -> anyhow::Result<()> {
                 },
             })
         })?
+        // libp2p's default idle timeout is 10 s. A circuit reservation lives only
+        // as long as this connection, so a quiet peer must not be dropped before
+        // its next ping.
+        .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(Duration::from_secs(120)))
         .build();
+
+    let mut external = Vec::new();
+    for host in public_ip
+        .iter()
+        .map(|ip| format!("/ip4/{ip}"))
+        .chain(public_dns.iter().map(|dns| format!("/dns4/{dns}")))
+    {
+        external.push(format!("{host}/tcp/4001/p2p/{local_peer_id}"));
+        external.push(format!("{host}/udp/4001/quic-v1/p2p/{local_peer_id}"));
+    }
+    for spec in external {
+        match spec.parse::<Multiaddr>() {
+            Ok(addr) => {
+                info!("advertising external address {addr}");
+                swarm.add_external_address(addr);
+            }
+            Err(error) => tracing::warn!("ignoring external address {spec}: {error}"),
+        }
+    }
 
     swarm.listen_on(args.listen.parse::<Multiaddr>()?)?;
     swarm.listen_on(args.listen_quic.parse::<Multiaddr>()?)?;
@@ -173,13 +233,20 @@ async fn main() -> anyhow::Result<()> {
                 connections.fetch_add(1, Ordering::Relaxed);
                 write_rwlock_or_recover(&connected_peers, "relay connected_peers")
                     .insert(peer_id.to_string());
-                info!("+ {peer_id} ({})", connections.load(Ordering::Relaxed));
+                tracing::debug!("+ {peer_id} ({})", connections.load(Ordering::Relaxed));
             }
-            SwarmEvent::ConnectionClosed { peer_id, .. } => {
+            SwarmEvent::ConnectionClosed {
+                peer_id,
+                num_established,
+                ..
+            } => {
                 atomic_saturating_sub(&connections);
-                write_rwlock_or_recover(&connected_peers, "relay connected_peers")
-                    .remove(&peer_id.to_string());
-                info!("- {peer_id} ({})", connections.load(Ordering::Relaxed));
+                // Only forget the peer when its last connection is gone.
+                if num_established == 0 {
+                    write_rwlock_or_recover(&connected_peers, "relay connected_peers")
+                        .remove(&peer_id.to_string());
+                }
+                tracing::debug!("- {peer_id} ({})", connections.load(Ordering::Relaxed));
             }
             SwarmEvent::Behaviour(RelayBehaviourEvent::Relay(ev)) => match ev {
                 relay::Event::ReservationReqAccepted {
@@ -188,18 +255,31 @@ async fn main() -> anyhow::Result<()> {
                     ..
                 } if !renewed => {
                     reservations.fetch_add(1, Ordering::Relaxed);
-                    info!("Reservation accepted: {src_peer_id}");
+                    tracing::debug!("Reservation accepted: {src_peer_id}");
                 }
                 relay::Event::ReservationTimedOut { src_peer_id } => {
                     atomic_saturating_sub(&reservations);
-                    info!("Reservation timed out: {src_peer_id}");
+                    tracing::debug!("Reservation timed out: {src_peer_id}");
+                }
+                relay::Event::CircuitReqAccepted {
+                    src_peer_id,
+                    dst_peer_id,
+                } => {
+                    tracing::debug!("Circuit accepted: {src_peer_id} → {dst_peer_id}");
+                }
+                relay::Event::CircuitReqDenied {
+                    src_peer_id,
+                    dst_peer_id,
+                    status,
+                } => {
+                    tracing::debug!("Circuit denied: {src_peer_id} → {dst_peer_id} ({status:?})");
                 }
                 relay::Event::CircuitClosed {
                     src_peer_id,
                     dst_peer_id,
                     ..
                 } => {
-                    info!("Circuit closed: {src_peer_id} → {dst_peer_id}");
+                    tracing::debug!("Circuit closed: {src_peer_id} → {dst_peer_id}");
                 }
                 _ => {}
             },
@@ -207,7 +287,7 @@ async fn main() -> anyhow::Result<()> {
                 peer,
                 ..
             })) => {
-                info!("kad routing table: {peer}");
+                tracing::debug!("kad routing table: {peer}");
             }
             SwarmEvent::Behaviour(RelayBehaviourEvent::Kad(_)) => {}
             SwarmEvent::Behaviour(_) => {}

@@ -196,7 +196,7 @@
           msg.includes("not connected to peer"))
       ) {
         errorMsg =
-          "Not connected yet — wait a moment after scanning QR, then try again.";
+          "Reconnecting over the relay — message not sent. Try again in a few seconds.";
       } else if (!meshOnly) {
         errorMsg = sanitizeUserError(msg);
       } else {

@@ -13,7 +13,7 @@ pub use crate::standard_bootstrap::{
     standard_bootstrap_tcp_ip4_multiaddrs, RELAY_IPV4, RELAY_PEER_ID, STANDARD_BOOTSTRAP_RELAYS,
 };
 
-/// All embedded default bootstrap multiaddrs (equal weight, no preferred entry).
+/// Embedded default bootstrap multiaddrs of live relays (equal weight, no preferred entry).
 pub fn standard_bootstrap_multiaddrs() -> Vec<String> {
     crate::standard_bootstrap::standard_bootstrap_multiaddrs()
 }
@@ -53,6 +53,34 @@ pub fn peer_id_from_parsed_multiaddr(addr: &libp2p::Multiaddr) -> Option<libp2p:
             None
         }
     })
+}
+
+/// Peer a dial address is trying to reach.
+///
+/// A relay circuit is `/p2p/<relay>/p2p-circuit/p2p/<remote>`. The first `/p2p/`
+/// is the relay. Callers that decide whether to dial must use the remote id,
+/// otherwise every circuit dial looks like a dial to the relay and is skipped.
+pub fn dial_target_peer_id(addr: &libp2p::Multiaddr) -> Option<libp2p::PeerId> {
+    use libp2p::multiaddr::Protocol;
+    let mut seen_circuit = false;
+    let mut first = None;
+    let mut destination = None;
+    for proto in addr.iter() {
+        match proto {
+            Protocol::P2pCircuit => seen_circuit = true,
+            Protocol::P2p(peer_id) => {
+                if first.is_none() {
+                    first = Some(peer_id);
+                }
+                if seen_circuit {
+                    destination = Some(peer_id);
+                    seen_circuit = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    destination.or(first)
 }
 
 /// libp2p circuit address to reach `remote_peer_id` via the public relay (NAT traversal).
@@ -333,11 +361,27 @@ mod tests {
         assert_eq!(peer_id, RELAY_PEER_ID);
     }
     #[test]
-    fn standard_bootstrap_has_seven_equal_relays() {
+    fn standard_bootstrap_lists_every_live_relay() {
         let addrs = standard_bootstrap_multiaddrs();
-        assert!(addrs.len() >= 28, "7 relays × (ip4+dns4) × (tcp+quic)");
+        let live = crate::standard_bootstrap::live_bootstrap_relays().count();
+        assert_eq!(
+            addrs.len(),
+            live * 4,
+            "live relays × (ip4+dns4) × (tcp+quic)"
+        );
         assert!(addrs.iter().any(|a| a.contains("mycena-relay.fly.dev")));
         assert!(addrs.iter().any(|a| a.contains("168.220.93.128")));
+    }
+
+    #[test]
+    fn dial_target_of_circuit_is_the_remote_peer_not_the_relay() {
+        let remote = libp2p::identity::Keypair::generate_ed25519()
+            .public()
+            .to_peer_id();
+        let addr = relay_circuit_multiaddr(&remote.to_string()).expect("circuit addr");
+        let parsed: libp2p::Multiaddr = addr.parse().expect("multiaddr");
+        assert_eq!(dial_target_peer_id(&parsed), Some(remote));
+        assert_ne!(peer_id_from_parsed_multiaddr(&parsed), Some(remote));
     }
 
     #[test]
@@ -346,10 +390,12 @@ mod tests {
             relay_circuit_multiaddr("12D3KooWExamplePeerIdForTestOnly").expect("circuit addr");
         assert!(addr.contains("/p2p-circuit/p2p/12D3KooWExamplePeerIdForTestOnly"));
         assert!(
-            crate::standard_bootstrap::standard_bootstrap_peer_ids()
-                .iter()
-                .any(|id| addr.contains(id.as_str())),
-            "circuit must route via a standard bootstrap relay: {addr}"
+            addr.contains(crate::standard_bootstrap::RELAY_PEER_ID),
+            "circuit must use the live relay, not a reserved slot: {addr}"
+        );
+        assert!(
+            !addr.contains("/ip4/243."),
+            "reserved slot leaked into circuit: {addr}"
         );
     }
 

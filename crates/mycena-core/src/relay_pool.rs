@@ -330,8 +330,17 @@ mod tests {
     fn federated_pool_from_default_manifest() {
         let manifest = RelayRegistryManifest::default_embedded();
         let pool = RelayPool::from_registry_manifest(&manifest, false);
-        assert!(pool.len() >= 6, "multi-relay default manifest");
+        let live = crate::standard_bootstrap::STANDARD_BOOTSTRAP_RELAYS
+            .iter()
+            .filter(|r| r.live)
+            .count();
+        assert_eq!(pool.len(), live, "dial pool is live relays only");
         assert!(pool.is_relay_peer(crate::standard_bootstrap::RELAY_PEER_ID));
+        let circuit = pool
+            .circuit_multiaddr("12D3KooWRemotePeerForCircuitCheck", 0)
+            .expect("circuit");
+        assert!(circuit.contains(crate::standard_bootstrap::RELAY_PEER_ID));
+        assert!(!circuit.contains("/ip4/243."));
     }
 
     #[test]

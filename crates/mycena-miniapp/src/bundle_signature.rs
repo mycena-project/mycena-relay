@@ -19,7 +19,7 @@ pub fn bundle_hash_for_signature(bundle_bytes: &[u8]) -> anyhow::Result<String> 
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     for i in 0..archive.len() {
         let mut file = archive.by_index(i)?;
-        let name = file.name().to_string();
+        let name = file.name()?.to_string();
         if name == BUNDLE_SIG_FILE {
             continue;
         }
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn bundle_signature_roundtrip() {
         use std::io::Write;
-        use zip::write::FileOptions;
+        use zip::write::SimpleFileOptions as FileOptions;
 
         let keypair = Keypair::generate_ed25519();
         let peer_id = keypair.public().to_peer_id().to_string();

@@ -46,7 +46,7 @@ impl MiniAppBundle {
             if file.is_dir() {
                 continue;
             }
-            let name = file.name().to_string();
+            let name = file.name()?.to_string();
             if !is_safe_bundle_path(&name) {
                 anyhow::bail!("invalid file path in bundle: {name}");
             }
@@ -86,7 +86,7 @@ mod tests {
 
     use super::*;
     use std::io::Write;
-    use zip::write::FileOptions;
+    use zip::write::SimpleFileOptions as FileOptions;
 
     fn sample_manifest_json() -> String {
         serde_json::json!({

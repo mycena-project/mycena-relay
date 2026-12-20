@@ -76,11 +76,15 @@ fn normalize_relay_origin(raw: &str) -> String {
     format!("http://{raw}:8080")
 }
 
-/// Seven geographically distributed bootstrap relays (no preferred entry).
+/// Bootstrap relay catalog: one operated relay plus reserved slots.
 ///
-/// Slot `eu-fly` is the operated relay. Other slots are curator-endorsed
-/// reservations — operators claim a slot by deploying to the listed DNS + IPv4 and
-/// opening a registry update PR (see `docs/RELAY_OPERATOR_GUIDE.md`).
+/// Only slots with `live: true` are dialed or treated as relay infrastructure.
+/// Today that is `eu-fly` alone, so the internet bootstrap has a single point of
+/// failure. The other entries are **reservations**, not running relays: their
+/// IPv4s are placeholders from the reserved 240.0.0.0/4 range and their peer
+/// identities derive from public seeds. Before a reserved slot goes live it needs
+/// a real operator, a real address and a fresh, private identity (replace
+/// `peer_seed` with `fixed_peer_id`). See `docs/RELAY_OPERATOR_GUIDE.md`.
 pub const STANDARD_BOOTSTRAP_RELAYS: &[StandardBootstrapRelay] = &[
     StandardBootstrapRelay {
         slot: "eu-fly",
@@ -216,10 +220,19 @@ pub fn relay_multiaddrs(relay: &StandardBootstrapRelay) -> anyhow::Result<Vec<St
     ])
 }
 
-/// Flat list of all default bootstrap multiaddrs (no preferred ordering).
+/// Slots that are actually operated (`live: true`).
+pub fn live_bootstrap_relays() -> impl Iterator<Item = &'static StandardBootstrapRelay> {
+    STANDARD_BOOTSTRAP_RELAYS.iter().filter(|r| r.live)
+}
+
+/// Flat list of default bootstrap multiaddrs of live slots (no preferred ordering).
+///
+/// Reserved slots are excluded: their addresses are placeholders and their
+/// seed-derived identities are public, so dialing or trusting them would let
+/// whoever controls the hostname impersonate a bootstrap relay.
 pub fn standard_bootstrap_multiaddrs() -> Vec<String> {
     let mut out = Vec::new();
-    for relay in STANDARD_BOOTSTRAP_RELAYS {
+    for relay in live_bootstrap_relays() {
         match relay_multiaddrs(relay) {
             Ok(addrs) => {
                 for addr in addrs {
@@ -234,10 +247,10 @@ pub fn standard_bootstrap_multiaddrs() -> Vec<String> {
     out
 }
 
-/// TCP `/ip4/` bases only (relay pool primary dial paths).
+/// TCP `/ip4/` bases of live slots only (relay pool primary dial paths).
 pub fn standard_bootstrap_tcp_ip4_multiaddrs() -> Vec<String> {
     let mut out = Vec::new();
-    for relay in STANDARD_BOOTSTRAP_RELAYS {
+    for relay in live_bootstrap_relays() {
         if let Ok(peer_id) = relay_peer_id(relay) {
             let addr = format!("/ip4/{}/tcp/4001/p2p/{peer_id}", relay.ipv4);
             if !out.contains(&addr) {
@@ -248,10 +261,9 @@ pub fn standard_bootstrap_tcp_ip4_multiaddrs() -> Vec<String> {
     out
 }
 
-/// All standard bootstrap relay PeerIds.
+/// PeerIds of live standard bootstrap relays.
 pub fn standard_bootstrap_peer_ids() -> Vec<String> {
-    STANDARD_BOOTSTRAP_RELAYS
-        .iter()
+    live_bootstrap_relays()
         .filter_map(|relay| relay_peer_id(relay).ok())
         .collect()
 }
@@ -314,6 +326,25 @@ mod tests {
             let prefix = ipv4_prefix_from_multiaddr(&addr).expect("prefix");
             assert!(seen.insert(prefix), "duplicate /24 for slot {}", relay.slot);
         }
+    }
+
+    #[test]
+    fn reserved_slots_are_never_dialed_or_trusted() {
+        let addrs = standard_bootstrap_multiaddrs();
+        let ids = standard_bootstrap_peer_ids();
+        for relay in STANDARD_BOOTSTRAP_RELAYS.iter().filter(|r| !r.live) {
+            let id = relay_peer_id(relay).expect("peer id");
+            assert!(!ids.contains(&id), "{} must not be trusted", relay.slot);
+            assert!(
+                !addrs
+                    .iter()
+                    .any(|a| a.contains(relay.ipv4) || a.contains(relay.dns4)),
+                "{} must not be dialed",
+                relay.slot
+            );
+            assert!(!is_standard_bootstrap_peer(&id));
+        }
+        assert!(live_bootstrap_relays().count() >= 1);
     }
 
     #[test]

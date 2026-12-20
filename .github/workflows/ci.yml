@@ -1,4 +1,4 @@
-name: Mycena CI
+name: Mycena Relay CI
 
 on:
   push:
@@ -24,7 +24,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      # Same toolchain as rust-toolchain.toml, Dockerfile.relay and Mycena CI.
+      - uses: dtolnay/rust-toolchain@1.88.0
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
@@ -38,3 +39,18 @@ jobs:
         run: cargo clippy -p mycena-relay -p mycena-core -p mycena-node --all-targets -- -D warnings
       - name: Rustfmt
         run: cargo fmt --all -- --check
+
+  supply-chain:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mycena-relay-supply-chain
+          cache-directories: .cargo-home/bin
+      # cargo-deny + cargo-audit against the same allowlist as the Mycena repo
+      # (synced by Mycena's scripts/sync-relay-repo.sh).
+      - name: Dependency gate
+        run: ./scripts/check-dependencies.sh

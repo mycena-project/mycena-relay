@@ -305,6 +305,8 @@ pub trait MeshTransport: Send {
     fn redial_stored_targets(&mut self);
     /// Dial queued `/p2p-circuit` targets once relay reservation setup is ready.
     fn try_deferred_circuit_dials(&mut self) {}
+    /// The host's default network changed. Drop connections bound to the old interface.
+    fn reconnect_after_network_change(&mut self) {}
     async fn send_direct(&mut self, to_peer: String, message: WireMessage) -> anyhow::Result<()>;
     async fn publish_scoped(&mut self, scope: ScopeId, payload: Vec<u8>) -> anyhow::Result<()>;
     /// Join a gossipsub topic so scoped messages for `scope` are received.

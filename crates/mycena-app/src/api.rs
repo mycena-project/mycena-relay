@@ -166,16 +166,13 @@ fn load_or_generate_api_token() -> String {
     }
 }
 
+/// Compares bearer tokens without leaking length or content through timing:
+/// both sides are hashed to fixed-size digests, then compared in constant time.
 fn token_matches(provided: &str, expected: &str) -> bool {
-    let a = provided.as_bytes();
-    let b = expected.as_bytes();
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter()
-        .zip(b.iter())
-        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-        == 0
+    let a = blake3::hash(provided.as_bytes());
+    let b = blake3::hash(expected.as_bytes());
+    // blake3::Hash implements constant-time PartialEq.
+    a == b
 }
 
 fn extract_bearer(req: &Request) -> String {

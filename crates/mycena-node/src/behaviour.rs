@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Mycena Project
+//
+// rustc 1.100 flags `unreachable_code` inside the libp2p 0.47 `NetworkBehaviour`
+// derive. Every generated token uses the derive's call-site span, so the lint
+// points at `#[derive(NetworkBehaviour)]` and cannot be allowed on that line
+// alone. The generated poll and connection-handler code is what the swarm runs.
+// The allow stays in this module so the rest of the crate is still checked.
+#![allow(unreachable_code)]
 use libp2p::kad::store::MemoryStore;
 use libp2p::{
     gossipsub::{self, MessageAuthenticity},
-    identify, kad, mdns, relay,
+    identify, kad, mdns, ping, relay,
     request_response::{self, ProtocolSupport},
     swarm::NetworkBehaviour,
     StreamProtocol,
@@ -30,6 +37,9 @@ pub struct DirectMessageResponse {
 pub struct MeshBehaviour {
     pub relay: relay::client::Behaviour,
     pub dcutr: libp2p::dcutr::Behaviour,
+    /// Holds a stream open to the public relay. That relay closes a connection
+    /// after 10s with no stream, which drops the circuit reservation.
+    pub ping: ping::Behaviour,
     pub identify: identify::Behaviour,
     pub mdns: mdns::tokio::Behaviour,
     pub gossip: gossipsub::Behaviour,
@@ -91,6 +101,7 @@ impl MeshBehaviour {
         Self {
             relay,
             dcutr: libp2p::dcutr::Behaviour::new(local_peer_id),
+            ping: ping::Behaviour::new(ping::Config::new()),
             identify,
             mdns,
             gossip,

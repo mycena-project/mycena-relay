@@ -413,6 +413,8 @@ pub enum NodeCommand {
     SetRendezvousEnabled(bool),
     /// Voluntary opt-out of relay/internet dials (local mesh only).
     SetInternetEnabled(bool),
+    /// Default network changed (Wi-Fi to mobile data). Sockets on the old interface are dead.
+    ReconnectAfterNetworkChange,
     /// Ingest a BLE side-channel frame (`mycena_core::ble_mesh`).
     IngestBleFrame {
         from_peer: String,
@@ -2289,6 +2291,9 @@ impl NodeRunner {
                         "disabled — local mesh only"
                     }
                 );
+            }
+            NodeCommand::ReconnectAfterNetworkChange => {
+                self.transport.reconnect_after_network_change();
             }
             NodeCommand::SetCrowdMode(enabled) => {
                 self.crowd_mode.store(enabled, Ordering::Relaxed);

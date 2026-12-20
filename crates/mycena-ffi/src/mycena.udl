@@ -55,7 +55,9 @@ namespace mycena {
   GroupInfo create_group(string name);
   GroupInfo? import_group_invite(string json);
   string export_group_invite(string group_id);
+  [Throws=MycenaException]
   void send_group_message(string group_id, string body);
+  [Throws=MycenaException]
   void delete_group(string group_id);
   sequence<ChatMessage> group_chat_history(string group_id, u32 limit);
 
@@ -66,6 +68,7 @@ namespace mycena {
   void unsubscribe_bulletin_scope(string scope);
   boolean is_bulletin_enabled();
 
+  [Throws=MycenaException]
   void post_sos(string geohash, string message, u64 ttl_secs);
   sequence<SosPost> list_sos_posts();
   void set_listen_sos(boolean enabled);
@@ -116,6 +119,7 @@ namespace mycena {
   EnergyProfileData energy_profile();
   void set_rendezvous_enabled(boolean enabled);
   void set_internet_enabled(boolean enabled);
+  void note_network_changed();
   boolean is_internet_enabled();
   void set_crowd_mode(boolean enabled);
   boolean is_crowd_mode_enabled();

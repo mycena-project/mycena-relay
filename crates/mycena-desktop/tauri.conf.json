@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Mycena",
-  "version": "0.1.0",
-  "identifier": "io.github.mycena_project.desktop",
+  "version": "0.1.77",
+  "identifier": "io.github.mycena-project.desktop",
   "build": {
     "frontendDist": "ui/dist",
     "devUrl": "http://127.0.0.1:1420",
@@ -41,14 +41,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "category": "Network",
-    "shortDescription": "Offline mesh network - chat, mail, bulletin board, wallet",
-    "longDescription": "Mycena is a decentralized delay-tolerant network. Messages travel between devices directly, without internet infrastructure. Includes mesh chat, store-and-forward mail, a bulletin board, and MeshCoin payments.",
+    "category": "SocialNetworking",
+    "shortDescription": "Communication when the network fails: offline mesh chat and crisis tools",
+    "longDescription": "Mycena is an open-source, end-to-end encrypted messenger that keeps working without mobile network or internet. Devices connect directly over Wi-Fi and Bluetooth; crisis mode adds help requests, a resource map and volunteer tasks.",
     "windows": {
       "wix": { "language": "en-US" }
     },
     "macOS": {
-      "signingIdentity": null,
+      "signingIdentity": "-",
       "minimumSystemVersion": "12.0"
     },
     "linux": {

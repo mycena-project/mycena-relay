@@ -99,6 +99,13 @@ fn enc_key_not_yet_exchanged_err() -> anyhow::Error {
     )
 }
 
+fn peer_not_connected_err(peer: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "peer_not_connected: no delivery path to {peer} \
+         (Wi-Fi dropped or the relay is still reconnecting)"
+    )
+}
+
 impl AppNode {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -693,8 +700,9 @@ impl AppNode {
         let candidates = self.storage.transport_peer_candidates(&to_peer)?;
         let mut last_err = None;
         if self.connected_transport_peer(&to_peer).await.is_none() {
+            self.request_relay_redial(&to_peer).await;
             let _ = self
-                .wait_transport_connected(&to_peer, 8, std::time::Duration::from_secs(1))
+                .wait_transport_connected(&to_peer, 15, std::time::Duration::from_secs(1))
                 .await;
         }
         let delivery_peer = self.resolve_delivery_peer_id(&to_peer).await?;
@@ -778,7 +786,7 @@ impl AppNode {
             }
             return Err(e);
         }
-        Err(enc_key_not_yet_exchanged_err())
+        Err(peer_not_connected_err(&to_peer))
     }
 
     pub fn coin_node(&self) -> Option<&Arc<CoinNode>> {
@@ -1350,6 +1358,19 @@ impl AppNode {
     }
 
     /// First connected libp2p id for a contact (canonical or rotated transport id).
+    async fn request_relay_redial(&self, peer: &str) {
+        let Some(addr) = mycena_l0_facade::bootstrap::relay_circuit_multiaddr(peer) else {
+            return;
+        };
+        if let Err(err) = self
+            .handle
+            .send(NodeCommand::AddBootstrapPeer { multiaddr: addr })
+            .await
+        {
+            warn!("relay redial toward {peer}: {err}");
+        }
+    }
+
     async fn wait_transport_connected(
         &self,
         contact_peer: &str,
@@ -2484,6 +2505,9 @@ mod dispatch_tests {
     fn sd081_enc_key_error_is_actionable() {
         let err = enc_key_not_yet_exchanged_err();
         assert!(err.to_string().contains("enc_key_not_yet_exchanged"));
+        let offline = peer_not_connected_err("12D3KooWExample");
+        assert!(offline.to_string().contains("peer_not_connected"));
+        assert!(!offline.to_string().contains("enc_key_not_yet_exchanged"));
     }
 
     async fn spawn_test_app_node() -> (Arc<AppNode>, Arc<AppStorage>, EncKey, tempfile::TempDir) {

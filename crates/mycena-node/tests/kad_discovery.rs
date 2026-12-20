@@ -57,8 +57,9 @@ fn kad_active_on_internet_mode() {
 
 #[test]
 fn kad_bootstrap_addrs_present() {
+    // Only live relays are dialed (one today); each contributes ip4/dns4 × tcp/quic.
     assert!(
-        standard_bootstrap_multiaddrs().len() >= 6,
-        "multi-relay bootstrap required for kad"
+        standard_bootstrap_multiaddrs().len() >= 4,
+        "at least one live bootstrap relay required for kad"
     );
 }

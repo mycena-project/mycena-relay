@@ -51,7 +51,18 @@ impl RatchetSessionStore {
         let Some(bytes) = self.sessions.get(peer_id.as_bytes())? else {
             return Ok(None);
         };
-        Ok(Some(bincode::deserialize(&bytes)?))
+        match bincode::deserialize::<RatchetSession>(&bytes) {
+            Ok(session) => Ok(Some(session)),
+            Err(err) if is_unreadable_dh_secret(&err) => {
+                // Sessions written before the dh-secret Option fix cannot be
+                // loaded. Dropping them makes the next send start a new X3DH
+                // init, which the other side accepts in place of the old one.
+                tracing::warn!("dropping unreadable ratchet session for {peer_id}: {err}");
+                self.sessions.remove(peer_id.as_bytes())?;
+                Ok(None)
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub fn save_session(&self, session: &RatchetSession) -> anyhow::Result<()> {
@@ -109,5 +120,65 @@ impl RatchetSessionStore {
             self.bundles.insert(new_peer_id.as_bytes(), bytes)?;
         }
         Ok(())
+    }
+}
+
+fn is_unreadable_dh_secret(err: &bincode::Error) -> bool {
+    matches!(err.as_ref(), bincode::ErrorKind::InvalidTagEncoding(32))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use mycena_core::crypto::ratchet::{LocalPrekeyStore, RatchetSession};
+    use mycena_core::crypto::EncryptionKeypair;
+
+    /// Recreate the pre-fix encoding: the DH secret was a bare length-prefixed
+    /// slice, so its first byte is 32 and bincode reads that as an option tag.
+    fn strip_dh_option_tag(good: &[u8]) -> Option<Vec<u8>> {
+        let mut i = 0usize;
+        let peer_len = u64::from_le_bytes(good.get(i..i + 8)?.try_into().ok()?) as usize;
+        i += 8 + peer_len + 32;
+        for _ in 0..2 {
+            let tag = *good.get(i)?;
+            i += 1;
+            if tag == 1 {
+                i += 32;
+            } else if tag != 0 {
+                return None;
+            }
+        }
+        i += 12;
+        if *good.get(i)? != 1 {
+            return None;
+        }
+        let mut broken = good.to_vec();
+        broken.remove(i);
+        Some(broken)
+    }
+
+    #[test]
+    fn unreadable_dh_secret_session_is_dropped_so_the_next_send_can_start_over() {
+        let alice = EncryptionKeypair::generate();
+        let bob = EncryptionKeypair::generate();
+        let prekeys = LocalPrekeyStore::generate(&bob, 1);
+        let (session, _) = RatchetSession::init_outbound(
+            "bob".into(),
+            &alice,
+            &prekeys.public_bundle(&bob),
+            b"hi",
+        )
+        .unwrap();
+        let good = bincode::serialize(&session).unwrap();
+        let broken = strip_dh_option_tag(&good).expect("locate dh secret");
+        assert!(bincode::deserialize::<RatchetSession>(&broken).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = RatchetSessionStore::open(dir.path().to_str().unwrap()).unwrap();
+        store.sessions.insert(b"bob", broken).unwrap();
+        assert!(store.load_session("bob").unwrap().is_none());
+        assert!(store.load_session("bob").unwrap().is_none());
     }
 }

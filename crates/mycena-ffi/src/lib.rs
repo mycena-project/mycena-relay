@@ -1510,27 +1510,38 @@ pub fn export_group_invite(group_id: String) -> String {
     })
 }
 
-pub fn send_group_message(group_id: String, body: String) {
+pub fn send_group_message(group_id: String, body: String) -> Result<(), MycenaException> {
     let state = state_arc();
     runtime().block_on(async {
         let state = state.read().await;
-        let Some(g) = state
+        let g = state
             .app_node
             .storage()
             .group_by_id(&group_id)
-            .ok()
-            .flatten()
-        else {
-            return;
-        };
-        let _ = state.app_node.send_group_message(&g, body).await;
-    });
+            .map_err(|e| MycenaException::ChatError {
+                detail: e.to_string(),
+            })?
+            .ok_or_else(|| MycenaException::ChatError {
+                detail: format!("unknown group {group_id}"),
+            })?;
+        state
+            .app_node
+            .send_group_message(&g, body)
+            .await
+            .map_err(|e| MycenaException::ChatError {
+                detail: e.to_string(),
+            })
+    })
 }
 
-pub fn delete_group(group_id: String) {
+pub fn delete_group(group_id: String) -> Result<(), MycenaException> {
     with_state(|state| {
-        let _ = state.app_node.storage().delete_group(&group_id);
-    });
+        state
+            .app_node
+            .storage()
+            .delete_group(&group_id)
+            .map_err(host_err)
+    })
 }
 
 pub fn group_chat_history(group_id: String, limit: u32) -> Vec<ChatMessage> {
@@ -1634,12 +1645,18 @@ pub fn is_bulletin_enabled() -> bool {
     })
 }
 
-pub fn post_sos(geohash: String, message: String, ttl_secs: u64) {
+/// Posts an SOS. Errors are returned to the host so the UI never shows a help
+/// request as sent when it was not.
+pub fn post_sos(geohash: String, message: String, ttl_secs: u64) -> Result<(), MycenaException> {
     let state = state_arc();
     runtime().block_on(async {
         let state = state.read().await;
-        let _ = state.app_node.post_sos(&geohash, &message, ttl_secs).await;
-    });
+        state
+            .app_node
+            .post_sos(&geohash, &message, ttl_secs)
+            .await
+            .map_err(host_err)
+    })
 }
 
 pub fn list_sos_posts() -> Vec<SosPost> {
@@ -2064,6 +2081,17 @@ pub fn set_internet_enabled(enabled: bool) {
 
 pub fn is_internet_enabled() -> bool {
     with_state(|s| s.internet_enabled.load(Ordering::Relaxed))
+}
+
+pub fn note_network_changed() {
+    let state = state_arc();
+    runtime().block_on(async {
+        let st = state.read().await;
+        let _ = st
+            .handle
+            .send(NodeCommand::ReconnectAfterNetworkChange)
+            .await;
+    });
 }
 
 pub fn set_crowd_mode(enabled: bool) {

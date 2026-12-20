@@ -4,7 +4,7 @@
 
 # Mycena Relay
 
-> **Early Beta — expect bugs.** This public repository builds and deploys the bootstrap relay used by [Mycena](https://github.com/mycena-project/Mycena) clients. It is not a second copy of the Mycena app.
+> **Early Beta — expect bugs.** This public repository builds and deploys the bootstrap relay used by [Mycena](https://github.com/mycena-project/Mycena) clients. It carries a **mirror of the whole Mycena Rust workspace** (see below), but only `crates/mycena-relay` is built and deployed from here.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 [![Mycena Relay CI](https://github.com/mycena-project/mycena-relay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mycena-project/mycena-relay/actions/workflows/ci.yml)
@@ -18,7 +18,15 @@
 
 ## What this repo contains
 
-This tree mirrors the Mycena Rust workspace crates needed to build `mycena-relay`, synced from the main app repo via `scripts/sync-relay-repo.sh` in Mycena. Deploy configuration lives under `deploy/relay/` (Fly.io).
+This tree is a **full mirror of the Mycena Rust workspace** (all crates, including app, desktop, MeshCoin, simulator and mini-apps, plus `Cargo.lock` and `third-party/`), copied from the main repo with `scripts/sync-relay-repo.sh` in Mycena. Only the `mycena-relay` binary is built for production; the other crates are here because the relay depends on `mycena-core` / `mycena-node` through path dependencies and the workspace must resolve. **The source of truth for every crate, including `mycena-relay`, is the Mycena repo:** change code there, then sync. Deploy configuration lives under `deploy/relay/` (Fly.io).
+
+### Single point of failure
+
+`mycena-relay.fly.dev` is currently the **only** operated bootstrap relay (one 256 MB machine, one maintainer). If it is down, phones on different networks cannot find each other through the internet; LAN, Bluetooth and QR invites keep working. See `docs/RELAY_OPERATOR_GUIDE.md` in the Mycena repo for running another relay.
+
+### What the relay can see
+
+The relay sees IP addresses and libp2p peer IDs of connected nodes, never message content. `GET /rendezvous` is **public by design**: it lists the peer IDs of nodes that explicitly opted in to rendezvous discovery (signed registration) and are connected right now, so other nodes can find them. Nodes that did not opt in are not listed.
 
 ## Run locally
 
@@ -36,7 +44,7 @@ The project relay runs as a single small machine on Fly.io in Frankfurt: `mycena
 bash scripts/deploy-relay-fly.sh
 ```
 
-A `v*.*.*` tag runs the same script from [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). Setup details: [deploy/relay/README.md](deploy/relay/README.md).
+A `v*.*.*` tag runs the same script from [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). Prefer that path: a tag ties the running relay to a commit. (Releases v1 and v2 on Fly were deployed by hand.) Setup details: [deploy/relay/README.md](deploy/relay/README.md).
 
 ### Cost guard
 

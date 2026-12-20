@@ -13,7 +13,7 @@ use mycena_miniapp::manifest::Permission;
 use mycena_miniapp::store::AppStore;
 use std::io::Write;
 use tempfile::tempdir;
-use zip::write::FileOptions;
+use zip::write::SimpleFileOptions as FileOptions;
 
 fn sample_zip(manifest_json: &str, entry_html: &str) -> Vec<u8> {
     let mut zip_buf = Vec::new();

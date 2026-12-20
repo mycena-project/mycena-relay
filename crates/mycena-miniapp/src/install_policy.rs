@@ -212,7 +212,7 @@ mod tests {
 
     fn sample_zip(manifest_json: &str, entry_html: &str) -> Vec<u8> {
         use std::io::Write;
-        use zip::write::FileOptions;
+        use zip::write::SimpleFileOptions as FileOptions;
         let mut zip_buf = Vec::new();
         {
             let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
@@ -229,7 +229,7 @@ mod tests {
     fn sample_signed_sideload_zip(manifest_json: &str, entry_html: &str) -> Vec<u8> {
         use libp2p::identity::Keypair;
         use std::io::{Cursor, Read, Write};
-        use zip::write::FileOptions;
+        use zip::write::SimpleFileOptions as FileOptions;
 
         let keypair = Keypair::generate_ed25519();
         let peer_id = keypair.public().to_peer_id().to_string();
@@ -248,7 +248,7 @@ mod tests {
             let opts = FileOptions::default();
             for i in 0..archive.len() {
                 let mut file = archive.by_index(i).unwrap();
-                let name = file.name().to_string();
+                let name = file.name().unwrap().to_string();
                 let mut buf = Vec::new();
                 file.read_to_end(&mut buf).unwrap();
                 writer.start_file(name, opts).unwrap();

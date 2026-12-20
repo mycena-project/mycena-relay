@@ -69,7 +69,7 @@ Rationale:
 | RUSTSEC-2026-0118/0119, GHSA-3v94-mw7p-v465, GHSA-q2qq-hmj6-3wpp, GHSA-5j98-2g5x-46v6, GHSA-6f2x-v7q7-m7m5 | hickory-proto / hickory-resolver 0.25.2 | libp2p-dns 0.44, libp2p-mdns 0.48 | DNS DoS and DNSSEC-status APIs on the 0.25 resolver | libp2p 0.57.1 ships hickory 0.26, and also libp2p-gossipsub 0.50. The vendored mesh hot-swap fork is 0.49.4, so this stack stays on 0.25.2 until that fork is ported. |
 | RUSTSEC-2026-0487/0489/0490/0491, 0504/0505/0511/0512/0514/0530/0531/0532/0549/0550/0551 (review 2026-11-24) | hickory-proto / hickory-resolver 0.25.2 | libp2p-dns 0.44, libp2p-mdns 0.48 | Zone-file parsing panics, DNS header memory amplification, DNSSEC validation bugs | No fix on the 0.25 line. Mycena resolves only the bootstrap relay hostname, DNSSEC validation is off and no zone files are parsed. Fixed with the libp2p 0.57 upgrade (needs the gossipsub fork port). Allowlisted until 2027-03-31. |
 | GHSA-vxx9-2994-q338 | yamux 0.12.1 (0.13.10 is also linked) | libp2p-yamux 0.47 | Remote panic on a malformed yamux 0.12 data frame | 0.12 has no patched release. libp2p-yamux 0.48 drops it, which is the same libp2p 0.57 / gossipsub 0.50 port. |
-| RUSTSEC-2026-0194/0195 | quick-xml 0.37/0.39 | uniffi, plist | XML bomb if parsing untrusted XML | No peer XML ingest; bump uniffi/plist when fixed |
+| RUSTSEC-2026-0194/0195 | quick-xml | plist (desktop/Tauri) | XML bomb if parsing untrusted XML | **Fixed 2026-12-20:** plist 1.10.5 pulls quick-xml 0.42; allowlist rows removed |
 | GHSA-wrw7-89jp-8q8g | glib 0.18.5 | tauri → gtk 0.18 → webkit2gtk | Unsound `VariantStrIter` | Patched line is glib 0.20. That is a different gtk-rs stack than Tauri 2.11 / wry 0.55 ship. |
 
 `libp2p-quic` 0.13.1 is the in-stack fix for GHSA-5hq8-qhww-jm7q. `quinn-proto` 0.11.19 and `rustls` 0.23.46 clear the earlier QUIC and TLS advisories. Desktop UI overrides pin `devalue` 5.9.3, `source-map-js` 1.2.2, `nanoid` 3.3.18, and `postcss` 8.5.23.
@@ -120,7 +120,11 @@ Regenerate locally:
 | `curve25519-dalek` 5.0.0 | → 5.1.0 (the copy required by `x25519-dalek` 3) |
 | `curve25519-dalek` 4.1.3 | Still required by `ed25519-dalek` 2.2.0, `snow` 0.9.7 and `x25519-dalek` 2.0.1. RUSTSEC-2026-0620 is the AVX-512 backend only; stable builds do not select it. Ignored until 2027-03-31. |
 
-## zip 0.6 (review 2026-11-24)
+## zip 0.6 → 9.7 (2026-12-20)
+
+**Update 2026-12-20:** upgraded to `zip ~9.7` (still `deflate` only). 9.7.x is the newest line that builds on the pinned Rust 1.88 (9.8+ needs 1.89). This fixes RUSTSEC-2026-0367/0368/0369/0429/0545/0548; their allowlist rows are removed. `ZipFile::name()` now returns a `Result`, so entries with undecodable names make bundle parsing fail instead of being read. The notes below describe the earlier 0.6 state.
+
+### Previous state (review 2026-11-24)
 
 zip is now built with `default-features = false, features = ["deflate"]`, which removes AES, zstd and bzip2 support (and RUSTSEC-2026-0403/0410 via zstd). RUSTSEC-2026-0429/0545/0548 remain allowlisted until 2027-03-31: bundles are opened via the central directory (`ZipArchive::by_name`) after the bundle signature check; `extract`, `ZipStreamReader` and AES entries are not used. Planned fix: move to zip 2.x/9.x together with the mini-app bundle format review.
 
@@ -137,3 +141,12 @@ Open Dependabot alerts that remain after the 2026-11-24 updates were dismissed w
 | `hickory-resolver` 0.25 | GHSA-6f2x-v7q7-m7m5 (CNAME query amplification) | Tolerable: a few extra DNS queries when resolving `/dns4` bootstrap addresses. No fix on the 0.25 line that libp2p-dns 0.44 pins. |
 
 The `fuzz/Cargo.lock` workspace and the desktop UI (`vite` ≥ 8.1.6) were updated, so their alerts close on the next scan.
+
+
+## Review 2026-12-20
+
+| Crate | Change |
+|---|---|
+| `zip` | 0.6.6 → 9.7.3 (RUSTSEC-2026-0367/0368/0369/0429/0545/0548 fixed) |
+| `plist` / `quick-xml` | 1.9.0 / 0.39.4 → 1.10.5 / 0.42.0; `tauri-winrt-notification` 0.7.2 → 0.8.1 drops quick-xml 0.37.5 (RUSTSEC-2026-0194/0195 fixed) |
+| `hickory-proto` 0.25.2 | RUSTSEC-2026-0118/0119 still unfixed on 0.25; review moved to 2027-03-31 together with the other libp2p-dns rows. Removal needs the libp2p 0.57 upgrade. |

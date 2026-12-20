@@ -13,7 +13,7 @@ use mycena_miniapp::manifest::MiniAppManifest;
 use mycena_miniapp::reproducible_build::{content_attestation_hash, digest_file_hex};
 use mycena_miniapp::store::{AppSource, AppStoreListing};
 use mycena_miniapp::{scan_bundle, MiniAppBundle, ReproducibleBuild};
-use zip::write::FileOptions;
+use zip::write::SimpleFileOptions as FileOptions;
 use zip::ZipArchive;
 
 #[derive(Parser)]
@@ -320,7 +320,7 @@ fn sign_bundle(path: &Path, identity: &Path, output: Option<&Path>) -> anyhow::R
         let opts = FileOptions::default();
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
-            let name = file.name().to_string();
+            let name = file.name()?.to_string();
             if name == BUNDLE_SIG_FILE {
                 continue;
             }
@@ -345,7 +345,7 @@ fn sign_bundle(path: &Path, identity: &Path, output: Option<&Path>) -> anyhow::R
         let mut archive2 = ZipArchive::new(std::io::Cursor::new(&unsigned_with_manifest))?;
         for i in 0..archive2.len() {
             let mut file = archive2.by_index(i)?;
-            let name = file.name().to_string();
+            let name = file.name()?.to_string();
             let mut buf = Vec::new();
             file.read_to_end(&mut buf)?;
             writer.start_file(name, opts)?;

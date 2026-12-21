@@ -101,7 +101,7 @@ impl MeshBehaviour {
         Self {
             relay,
             dcutr: libp2p::dcutr::Behaviour::new(local_peer_id),
-            ping: ping::Behaviour::new(ping::Config::new()),
+            ping: ping::Behaviour::new(ping::Config::new().with_interval(PING_INTERVAL)),
             identify,
             mdns,
             gossip,
@@ -118,3 +118,7 @@ pub fn make_direct_response(message_id: String) -> DirectMessageResponse {
         received_at_ms: now_ms(),
     }
 }
+
+/// Keep-alive ping interval. Must stay below the public relay's 120 s idle
+/// timeout; the libp2p default (15 s) woke the phone radio four times a minute.
+pub const PING_INTERVAL: Duration = Duration::from_secs(60);

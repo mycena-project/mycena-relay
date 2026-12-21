@@ -8,6 +8,7 @@ mod bearer_webrtc;
 mod bearer_wifi_aware;
 pub mod behaviour;
 mod ble_transport;
+mod circuit_backoff;
 pub mod connectivity;
 mod custody;
 mod encounter_log;

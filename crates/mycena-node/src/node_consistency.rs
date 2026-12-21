@@ -4,8 +4,22 @@
 
 use mycena_core::consistency::{
     Consistency, EventuallyConsistentModel, LocalModel, StateOp, OP_DIRECT_MESSAGE_SEND,
-    OP_GOSSIP_BULLETIN_PUBLISH, OP_INVITE_PARSE, OP_RESOURCE_MAP_BROADCAST, OP_SOS_BROADCAST,
+    OP_GOSSIP_BULLETIN_PUBLISH, OP_GROUP_MEMBERSHIP, OP_INVITE_PARSE, OP_MARKETPLACE_STOCK,
+    OP_RESOURCE_MAP_BROADCAST, OP_SOS_BROADCAST,
 };
+
+/// Eventually consistent ops that legitimately travel as scoped gossip through
+/// [`NodeHandle::mesh_broadcast`]: bulletins (incl. SOS, resource map, groups),
+/// group CRDT membership and marketplace stock. The debug check used to accept
+/// only `bulletin.publish`, so group and marketplace sync panicked in debug builds.
+fn is_scoped_gossip_op(op: &StateOp<EventuallyConsistentModel>) -> bool {
+    [
+        OP_GOSSIP_BULLETIN_PUBLISH.name,
+        OP_GROUP_MEMBERSHIP.name,
+        OP_MARKETPLACE_STOCK.name,
+    ]
+    .contains(&op.name)
+}
 use mycena_core::transport::WireMessage;
 
 use crate::ingest_guard;
@@ -113,7 +127,7 @@ impl crate::NodeHandle {
         payload: Vec<u8>,
         _op: StateOp<EventuallyConsistentModel>,
     ) -> anyhow::Result<()> {
-        debug_assert_eq!(_op.name, OP_GOSSIP_BULLETIN_PUBLISH.name);
+        debug_assert!(is_scoped_gossip_op(&_op), "unexpected op {}", _op.name);
         self.send(NodeCommand::BroadcastPayload {
             scope,
             body,

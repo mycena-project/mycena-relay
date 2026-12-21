@@ -170,6 +170,8 @@ pub struct Libp2pTransport {
     /// Outbound circuit dials require an accepted relay reservation (not just listen_on).
     relay_reservation_confirmed: bool,
     last_circuit_dial_attempt: Option<Instant>,
+    /// Per-target backoff so offline contacts are not re-dialed every 5 s.
+    circuit_backoff: crate::circuit_backoff::CircuitDialBackoff,
     crowd_mode: bool,
     /// Gossip profile at transport init (before auto density backoff).
     baseline_mesh_profile: MeshProfile,
@@ -294,6 +296,7 @@ impl Libp2pTransport {
             relay_inbound_since: None,
             relay_reservation_confirmed: false,
             last_circuit_dial_attempt: None,
+            circuit_backoff: Default::default(),
             crowd_mode,
             baseline_mesh_profile: mesh_profile,
             density_backoff: false,
@@ -612,28 +615,30 @@ impl Libp2pTransport {
             tracing::debug!("deferring circuit dials — relay not ready");
             return;
         }
-        for addr in self.bootstrap_peers.clone() {
-            if !Self::is_circuit_dial(&addr) {
-                continue;
-            }
-            // The first /p2p/ on a circuit address is the relay. The peer to dial
-            // is the id after /p2p-circuit/.
-            let Some(peer_id) = dial_target_peer_id(&addr) else {
-                continue;
-            };
-            if peer_id == self.local_peer_id || self.is_known_relay_peer(&peer_id.to_string()) {
-                continue;
-            }
-            if self.swarm.is_connected(&peer_id) {
-                continue;
-            }
-            if let Err(e) = self.swarm.dial(addr.clone()) {
-                tracing::warn!("dial {addr}: {e}");
-            } else {
-                tracing::info!("dialing deferred circuit target {addr}");
-            }
-            // One circuit dial per batch — parallel dials race the relay client.
-            break;
+        // The first /p2p/ on a circuit address is the relay. The peer to dial
+        // is the id after /p2p-circuit/.
+        let candidates: Vec<(PeerId, Multiaddr)> = self
+            .bootstrap_peers
+            .iter()
+            .filter(|addr| Self::is_circuit_dial(addr))
+            .filter_map(|addr| dial_target_peer_id(addr).map(|pid| (pid, addr.clone())))
+            .filter(|(pid, _)| {
+                *pid != self.local_peer_id
+                    && !self.is_known_relay_peer(&pid.to_string())
+                    && !self.swarm.is_connected(pid)
+            })
+            .collect();
+        let now = Instant::now();
+        // One circuit dial per batch — parallel dials race the relay client.
+        // Round-robin across targets, skipping those still in backoff.
+        let Some((peer_id, addr)) = self.circuit_backoff.pick(&candidates, now).cloned() else {
+            return;
+        };
+        self.circuit_backoff.record_attempt(peer_id, now);
+        if let Err(e) = self.swarm.dial(addr.clone()) {
+            tracing::warn!("dial {addr}: {e}");
+        } else {
+            tracing::info!("dialing deferred circuit target {addr}");
         }
     }
 
@@ -751,6 +756,8 @@ impl Libp2pTransport {
         if peer_id == self.local_peer_id || self.is_known_relay_peer(&peer_id.to_string()) {
             return false;
         }
+        // Reached: the next disconnect should retry quickly again.
+        self.circuit_backoff.reset(&peer_id);
         if self.peer_cap.contains(&peer_id) {
             self.peer_cap.touch(peer_id);
             return false;
@@ -782,6 +789,10 @@ impl Libp2pTransport {
         if Self::is_circuit_dial(&addr) {
             self.bootstrap_peers
                 .retain(|existing| !Self::is_circuit_dial(existing));
+            // An explicit dial request (QR scan, contact tap) skips any backoff.
+            if let Some(pid) = dial_target_peer_id(&addr) {
+                self.circuit_backoff.reset(&pid);
+            }
         }
         if !self.bootstrap_peers.contains(&addr) {
             self.bootstrap_peers.push(addr.clone());
@@ -850,10 +861,14 @@ impl Libp2pTransport {
             self.bootstrap_peers.push(addr.clone());
             tracing::info!("queued relay circuit for {peer_id}");
         }
-        if !self.relay_ready() || self.swarm.is_connected(&peer_id) {
+        if !self.relay_ready()
+            || self.swarm.is_connected(&peer_id)
+            || !self.circuit_backoff.is_due(&peer_id, Instant::now())
+        {
             return;
         }
         self.last_circuit_dial_attempt = Some(Instant::now());
+        self.circuit_backoff.record_attempt(peer_id, Instant::now());
         match self.swarm.dial(addr.clone()) {
             Ok(()) => tracing::info!("dialing relay circuit after direct link closed: {addr}"),
             Err(error) => tracing::warn!("circuit redial {addr}: {error}"),
@@ -1023,6 +1038,7 @@ impl MeshTransport for Libp2pTransport {
         self.relay_inbound_since = None;
         self.relay_reservation_confirmed = false;
         self.last_circuit_dial_attempt = None;
+        self.circuit_backoff.reset_all();
         let peers: Vec<PeerId> = self.swarm.connected_peers().copied().collect();
         tracing::info!(
             "network changed — closing {} connection(s) and redialing on the new interface",

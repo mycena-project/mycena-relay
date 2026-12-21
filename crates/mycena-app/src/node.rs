@@ -2753,4 +2753,65 @@ mod dispatch_tests {
             .expect_err("must fail without enc key");
         assert!(err.to_string().contains("enc_key_not_yet_exchanged"));
     }
+
+    // Core crisis paths, called the way the FFI and desktop hosts call them.
+    // Their errors now reach the UI, so both the success and the error path
+    // are pinned here.
+
+    #[tokio::test]
+    async fn post_sos_is_stored_and_listed_locally() {
+        let (app_node, _storage, _enc, _dir) = spawn_test_app_node().await;
+        app_node
+            .post_sos("u33db", "trapped, need water", 3600)
+            .await
+            .expect("valid SOS posts");
+        let posts = app_node.list_sos_posts_with_trust().await.expect("list");
+        assert!(
+            posts
+                .iter()
+                .any(|(p, _)| p.message == "trapped, need water" && p.geohash == "u33db"),
+            "own SOS must be visible locally: {posts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn post_sos_rejects_invalid_input_with_an_error() {
+        let (app_node, _storage, _enc, _dir) = spawn_test_app_node().await;
+        let bad_geohash = app_node.post_sos("u33a!", "help", 3600).await;
+        assert!(
+            bad_geohash.is_err(),
+            "invalid geohash must fail, not be dropped"
+        );
+        let empty = app_node.post_sos("u33db", "   ", 3600).await;
+        assert!(empty.is_err(), "empty message must fail");
+        assert!(app_node
+            .list_sos_posts_with_trust()
+            .await
+            .expect("list")
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn send_group_message_keeps_own_copy() {
+        let (app_node, storage, _enc, _dir) = spawn_test_app_node().await;
+        let group = app_node.create_group("Team".into()).await.expect("group");
+        app_node
+            .send_group_message(&group, "meet at the school".into())
+            .await
+            .expect("send without peers still succeeds locally");
+        let history = storage.group_chat_history(&group.id, 10).expect("history");
+        assert!(history.iter().any(|m| m.body == "meet at the school"));
+    }
+
+    #[tokio::test]
+    async fn send_mail_rejects_unknown_recipient() {
+        let (app_node, _storage, _enc, _dir) = spawn_test_app_node().await;
+        for to in ["", "   ", "nobody-by-that-name"] {
+            let res = app_node
+                .send_mail(to.into(), "s".into(), "b".into(), Vec::new())
+                .await;
+            assert!(res.is_err(), "recipient {to:?} must be rejected");
+        }
+        assert!(app_node.mail_sent(10).expect("sent").is_empty());
+    }
 }

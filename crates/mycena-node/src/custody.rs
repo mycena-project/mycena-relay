@@ -227,6 +227,53 @@ impl CustodyQueue {
         Ok(true)
     }
 
+    /// Re-targets queued messages addressed to `old_peer` after that contact
+    /// rotated its transport PeerId. `resign` re-signs each changed envelope (the
+    /// recipient is part of the signed data) and, when present, the
+    /// pre-encrypted wire whose `to_peer` was rewritten. Returns how many were updated.
+    /// Without this, offline mail to a contact who restarted stayed addressed to
+    /// an id that no longer exists and was never delivered.
+    pub fn retarget(
+        &self,
+        local_peer: &str,
+        old_peer: &str,
+        new_peer: &str,
+        mut resign: impl FnMut(
+            &mut mycena_core::data::Envelope,
+            Option<&mut WireMessage>,
+        ) -> anyhow::Result<()>,
+    ) -> anyhow::Result<usize> {
+        if old_peer.is_empty() || new_peer.is_empty() || old_peer == new_peer {
+            return Ok(0);
+        }
+        let tree = self.tree()?;
+        let mut updated = 0usize;
+        for item in tree.iter() {
+            let (k, v) = item?;
+            let mut stored: StoredCustody = bincode::deserialize(&v)?;
+            // Only our own messages: carrier copies are signed by their author.
+            if stored.message.envelope.to_peer.as_deref() != Some(old_peer)
+                || stored.message.envelope.from_peer != local_peer
+            {
+                continue;
+            }
+            stored.message.envelope.to_peer = Some(new_peer.to_string());
+            // The ciphertext targets the contact's X25519 key, which survives a
+            // transport rotation; only the addressed id changes (never drop the
+            // wire: the fallback path would send the display body unencrypted).
+            if let Some(WireMessage::EncryptedDirect { to_peer, .. }) =
+                stored.encrypted_wire.as_mut()
+            {
+                *to_peer = new_peer.to_string();
+            }
+            resign(&mut stored.message.envelope, stored.encrypted_wire.as_mut())?;
+            stored.targets_tried.remove(old_peer);
+            tree.insert(k, bincode::serialize(&stored)?)?;
+            updated += 1;
+        }
+        Ok(updated)
+    }
+
     pub fn remove(&self, message_id: &str) -> anyhow::Result<()> {
         let _ = self.tree()?.remove(message_id.as_bytes())?;
         Ok(())
@@ -348,6 +395,26 @@ impl CustodyQueue {
                 break;
             }
             if !Self::relay_allowed(&stored, now) {
+                continue;
+            }
+            // Meeting the recipient itself: hand the message over directly,
+            // whatever spray budget is left, and drop our copy. Before this, a
+            // message whose sprays went to non-carrying peers (e.g. the bootstrap
+            // relay) was never given to the recipient when it finally showed up.
+            if stored.message.envelope.to_peer.as_deref() == Some(encounter_peer)
+                && encounter_peer != local_peer
+            {
+                let mut outbound = stored.message.clone();
+                outbound.envelope.custody = true;
+                outbound.envelope.hop_count = outbound.envelope.hop_count.saturating_add(1);
+                outbound.envelope.last_custody_from = Some(local_peer.to_string());
+                self.tree()?.remove(k)?;
+                out.push(CustodyForwardPlan {
+                    message_id: stored.message.envelope.id.0.clone(),
+                    to_peer: encounter_peer.to_string(),
+                    message: outbound,
+                    wire: stored.encrypted_wire.clone(),
+                });
                 continue;
             }
             let mode = Self::forward_mode(&stored, local_peer);
@@ -672,6 +739,69 @@ mod tests {
             envelope: env,
             body: "dtm".into(),
         }
+    }
+
+    #[test]
+    fn retarget_moves_messages_to_the_rotated_peer_id() {
+        let dir = tempdir().unwrap();
+        let q = CustodyQueue::open(dir.path().to_str().unwrap(), CustodyConfig::default()).unwrap();
+        // Content ids derive from the payload, so give each message its own.
+        let with_id = |mut m: DirectMessage, id: &str| {
+            m.envelope.id = mycena_core::data::ContentId(id.into());
+            m
+        };
+        assert!(q.enqueue(&with_id(custody_msg("a", "old"), "m1")).unwrap());
+        assert!(q
+            .enqueue(&with_id(custody_msg("a", "other"), "m2"))
+            .unwrap());
+        // Carrier copy from someone else: must not be re-signed by us.
+        assert!(q.enqueue(&with_id(custody_msg("c", "old"), "m3")).unwrap());
+        let mut resigned = 0;
+        let n = q
+            .retarget("a", "old", "new", |_, _| {
+                resigned += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!((n, resigned), (1, 1));
+        let targets: Vec<Option<String>> = q
+            .tree()
+            .unwrap()
+            .iter()
+            .map(|kv| {
+                let s: StoredCustody = bincode::deserialize(&kv.unwrap().1).unwrap();
+                s.message.envelope.to_peer
+            })
+            .collect();
+        assert!(targets.contains(&Some("new".into())));
+        assert!(targets.contains(&Some("other".into())));
+        assert_eq!(
+            targets
+                .iter()
+                .filter(|t| t.as_deref() == Some("old"))
+                .count(),
+            1,
+            "only the carrier copy keeps the old target"
+        );
+    }
+
+    #[test]
+    fn encounter_with_recipient_delivers_even_after_sprays_are_spent() {
+        let dir = tempdir().unwrap();
+        let q = CustodyQueue::open(dir.path().to_str().unwrap(), CustodyConfig::default()).unwrap();
+        let msg = custody_msg("a", "z");
+        q.enqueue(&msg).unwrap();
+        // Spend the whole spray budget on peers that never reach z.
+        for carrier in ["r1", "r2", "r3"] {
+            assert_eq!(q.plans_for_encounter("a", carrier, 2).unwrap().len(), 1);
+        }
+        let plans = q.plans_for_encounter("a", "z", 2).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].to_peer, "z");
+        assert!(
+            q.is_empty().unwrap(),
+            "handed to the recipient, copy dropped"
+        );
     }
 
     #[test]

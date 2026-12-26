@@ -1050,6 +1050,9 @@ pub struct NodeRunner {
     peer_scopes: HashMap<String, HashSet<String>>,
     /// Negotiated protocol levels per peer (after `PeerInfo` exchange).
     peer_protocol_caps: HashMap<String, NegotiatedProtocol>,
+    /// Last negotiated caps per peer, kept after disconnect. Custody is decided
+    /// while the peer is offline, when `peer_protocol_caps` no longer has it.
+    last_known_protocol_caps: HashMap<String, NegotiatedProtocol>,
     peer_trust: Arc<crate::peer_trust::PeerTrustStore>,
     cmd_rx: mpsc::Receiver<NodeCommand>,
     enc_keypair: EncryptionKeypair,
@@ -1276,6 +1279,7 @@ impl NodeRunner {
                 subscribed_scopes: scopes.clone(),
                 peer_scopes: HashMap::new(),
                 peer_protocol_caps: HashMap::new(),
+                last_known_protocol_caps: HashMap::new(),
                 peer_trust: peer_trust.clone(),
                 cmd_rx,
                 enc_keypair,
@@ -1570,13 +1574,19 @@ impl NodeRunner {
         self.peer_protocol_caps.get(peer).copied()
     }
 
+    /// Whether a message for an offline `peer` may wait in the custody queue.
+    /// Caps are dropped on disconnect, so this used to be false exactly when
+    /// custody was needed: offline mail and chat were silently discarded. Now the
+    /// last known caps decide, and an unknown peer is allowed (every current
+    /// client speaks custody v1; `custody_origin_allowed` still requires a contact).
     fn peer_custody_allowed(&self, peer: &str) -> bool {
         if !self.custody_enabled {
             return false;
         }
         self.negotiated_protocol_for(peer)
+            .or_else(|| self.last_known_protocol_caps.get(peer).copied())
             .map(|n| n.custody_v1_allowed())
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     fn build_routing_meta(
@@ -1705,7 +1715,9 @@ impl NodeRunner {
             }
         }
         self.update_crowd_density_backoff().await;
-        let mut fast_tick = interval(Duration::from_millis(50));
+        // 150 ms is the shortest forwarding interval any profile uses (crisis);
+        // the default is 500 ms. A 50 ms tick woke the CPU 20x/s for nothing.
+        let mut fast_tick = interval(Duration::from_millis(150));
         fast_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut gc_tick = interval(Duration::from_secs(6 * 60 * 60));
         gc_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -1714,19 +1726,43 @@ impl NodeRunner {
         let rendezvous_flag = self.rendezvous_enabled.clone();
         let internet_flag = self.internet_enabled.clone();
         tokio::spawn(async move {
+            // Battery: every request is a fresh TLS connection that wakes the
+            // mobile radio. Fetch every 45 s for the first ~6 min after start,
+            // then every 3 min; renew the registration (10 min lease on the
+            // relay) at most every 4 min.
+            const FAST_TICKS: u32 = 8;
+            const SLOW_EVERY: u32 = 4;
+            const REGISTER_EVERY: Duration = Duration::from_secs(4 * 60);
             let mut tick = interval(Duration::from_secs(45));
             tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            let mut n: u32 = 0;
+            let mut last_register: Option<Instant> = None;
             loop {
                 tick.tick().await;
                 if !rendezvous_flag.load(Ordering::Relaxed)
                     || !internet_flag.load(Ordering::Relaxed)
                 {
+                    // Coming back online starts a fresh fast phase.
+                    n = 0;
+                    last_register = None;
                     continue;
+                }
+                n = n.saturating_add(1);
+                if n > FAST_TICKS && n % SLOW_EVERY != 0 {
+                    continue;
+                }
+                let register = last_register.is_none_or(|t| t.elapsed() >= REGISTER_EVERY);
+                if register {
+                    last_register = Some(Instant::now());
                 }
                 let kp = rendezvous_kp.clone();
                 let remote_ids = tokio::task::spawn_blocking(move || {
-                    if let Some(ref key) = kp {
-                        mycena_core::rendezvous::set_relay_rendezvous_registration(key, true, None);
+                    if register {
+                        if let Some(ref key) = kp {
+                            mycena_core::rendezvous::set_relay_rendezvous_registration(
+                                key, true, None,
+                            );
+                        }
                     }
                     mycena_core::rendezvous::fetch_relay_rendezvous(None)
                 })
@@ -2365,6 +2401,13 @@ impl NodeRunner {
             } => {
                 if let Err(e) = self.remap_transport_peer(&old_peer_id, &new_peer_id) {
                     warn!("remap transport peer {old_peer_id} -> {new_peer_id}: {e:#}");
+                }
+                // The contact may already be connected under its new id (the
+                // rotation notice arrives after PeerUp), so deliver queued mail now.
+                if self.transport.is_peer_connected(&new_peer_id) {
+                    if let Err(e) = self.flush_custody_to_peer(&new_peer_id).await {
+                        warn!("custody flush after remap to {new_peer_id}: {e:#}");
+                    }
                 }
             }
             NodeCommand::RecordFactObservation {
@@ -3080,6 +3123,34 @@ impl NodeRunner {
         if let Some(caps) = self.peer_protocol_caps.remove(old_peer_id) {
             self.peer_protocol_caps
                 .insert(new_peer_id.to_string(), caps);
+        }
+        if let Some(caps) = self.last_known_protocol_caps.remove(old_peer_id) {
+            self.last_known_protocol_caps
+                .insert(new_peer_id.to_string(), caps);
+        }
+        // Queued offline messages must follow the contact to its new id.
+        let keypair = self.keypair.clone();
+        let resign = |env: &mut mycena_core::data::Envelope,
+                      wire: Option<&mut WireMessage>|
+         -> anyhow::Result<()> {
+            let Some(kp) = &keypair else {
+                anyhow::bail!("cannot re-sign custody envelope without local keypair");
+            };
+            env.sign(kp)?;
+            if let Some(wire) = wire {
+                mycena_core::transport::sign_encrypted_direct(wire, kp)?;
+            }
+            Ok(())
+        };
+        match self
+            .custody_queue
+            .retarget(&self.local_peer_id, old_peer_id, new_peer_id, resign)
+        {
+            Ok(0) => {}
+            Ok(n) => {
+                info!("custody: {n} queued message(s) re-targeted {old_peer_id} -> {new_peer_id}")
+            }
+            Err(e) => warn!("custody retarget {old_peer_id} -> {new_peer_id}: {e:#}"),
         }
         let now = now_ms();
         if let Some(trust) = self.peer_trust.get_cached(old_peer_id) {
@@ -3853,6 +3924,8 @@ impl NodeRunner {
                     &protocol_capabilities,
                 );
                 self.peer_protocol_caps
+                    .insert(from_peer.clone(), negotiated);
+                self.last_known_protocol_caps
                     .insert(from_peer.clone(), negotiated);
                 self.apply_negotiated_bearer_caps(&from_peer, negotiated);
                 info!(

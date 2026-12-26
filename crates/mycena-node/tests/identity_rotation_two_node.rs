@@ -134,3 +134,55 @@ async fn remap_transport_peer_moves_enc_key() {
 
     task.abort();
 }
+
+/// Offline mail regression: a direct message to a contact that is not
+/// connected (and whose caps were never seen or already dropped) must wait in
+/// the custody queue, and must follow the contact when its transport id rotates.
+#[tokio::test]
+async fn offline_direct_message_is_custodied_and_follows_rotation() {
+    let routes = Arc::new(Mutex::new(HashMap::new()));
+    let dir = tempdir().expect("tempdir");
+    let transport = LinkedTransport::new(routes);
+
+    let (runner, handle) = NodeRunner::new_with_transport(
+        NodeConfig::with_defaults(dir.path().to_str().unwrap()),
+        Box::new(transport),
+        IdentityBootstrap::ephemeral(),
+    )
+    .expect("runner");
+    let task = tokio::spawn(async move { runner.run().await });
+
+    let old_peer = "12D3KooWOldPeerIdForCustodyTest".to_string();
+    let new_peer = "12D3KooWNewPeerIdForCustodyTest".to_string();
+    handle
+        .seed_peer_enc_key(&old_peer, &EncryptionKeypair::generate().public_hex())
+        .await
+        .expect("seed");
+
+    let _ = handle
+        .send(NodeCommand::SendDirect {
+            to_peer: old_peer.clone(),
+            body: "mail:offline".into(),
+        })
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let pending = handle.pending_custody_statuses().await;
+    assert_eq!(pending.len(), 1, "offline message must be custodied");
+    assert_eq!(pending[0].dest_peer.as_deref(), Some(old_peer.as_str()));
+
+    handle
+        .send(NodeCommand::RemapTransportPeer {
+            old_peer_id: old_peer.clone(),
+            new_peer_id: new_peer.clone(),
+        })
+        .await
+        .expect("remap");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    let pending = handle.pending_custody_statuses().await;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].dest_peer.as_deref(), Some(new_peer.as_str()));
+
+    task.abort();
+}

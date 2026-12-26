@@ -871,11 +871,24 @@ pub fn init_node(config: NodeConfig) -> Result<(), MycenaException> {
     runtime.block_on(async move {
         #[cfg(target_os = "android")]
         {
-            use tracing_subscriber::layer::SubscriberExt;
+            use tracing_subscriber::layer::{Layer, SubscriberExt};
             use tracing_subscriber::util::SubscriberInitExt;
+            // Info and above only, chatty dependencies at warn. Without a filter
+            // every trace event of sled, yamux, hickory and libp2p was formatted
+            // and written to logcat (~235 lines/s on a Pixel 6), a constant CPU
+            // and battery cost. Also caps `log`-crate records (sled) at info.
+            let filter = tracing_subscriber::filter::Targets::new()
+                .with_default(tracing::Level::INFO)
+                .with_target("sled", tracing::Level::WARN)
+                .with_target("yamux", tracing::Level::WARN)
+                .with_target("hickory_proto", tracing::Level::WARN)
+                .with_target("libp2p_mdns", tracing::Level::WARN)
+                .with_target("libp2p_swarm", tracing::Level::WARN)
+                .with_target("libp2p_gossipsub", tracing::Level::WARN)
+                .with_target("libp2p_noise", tracing::Level::WARN);
             if let Ok(android_layer) = tracing_android::layer("mycena") {
                 let _ = tracing_subscriber::registry()
-                    .with(android_layer)
+                    .with(android_layer.with_filter(filter))
                     .try_init();
             }
         }
@@ -2396,7 +2409,30 @@ pub fn drain_ble_outbound(to_peer: Option<String>, max: u32) -> Vec<BleOutboundF
     })
 }
 
+/// Drains queued bearer frames of every medium. Prefer
+/// [`drain_bearer_outbound_medium`]: frames a caller cannot send are lost.
 pub fn drain_bearer_outbound(to_peer: Option<String>, max: u32) -> Vec<BleOutboundFrame> {
+    drain_bearer_outbound_inner(to_peer, max, None)
+}
+
+/// Drains only frames for `medium` (0 BLE, 1 Wi-Fi Direct, 3 WebRTC), leaving the
+/// other media's queues untouched for their own senders.
+pub fn drain_bearer_outbound_medium(
+    medium: u8,
+    to_peer: Option<String>,
+    max: u32,
+) -> Vec<BleOutboundFrame> {
+    match mycena_core::bearer_transport::BearerMedium::from_u8(medium) {
+        Some(m) => drain_bearer_outbound_inner(to_peer, max, Some(m)),
+        None => Vec::new(),
+    }
+}
+
+fn drain_bearer_outbound_inner(
+    to_peer: Option<String>,
+    max: u32,
+    medium: Option<mycena_core::bearer_transport::BearerMedium>,
+) -> Vec<BleOutboundFrame> {
     let state = state_arc();
     runtime().block_on(async {
         let state = state.read().await;
@@ -2406,6 +2442,7 @@ pub fn drain_bearer_outbound(to_peer: Option<String>, max: u32) -> Vec<BleOutbou
             .send(NodeCommand::DrainBearerOutbound {
                 to_peer,
                 max: max as usize,
+                medium,
                 reply: Some(tx),
             })
             .await;
@@ -2565,7 +2602,11 @@ pub fn ingest_ble_stream_frame(from_peer: String, frame: Vec<u8>) -> Result<(), 
 }
 
 pub fn drain_ble_stream_outbound(to_peer: String, max: u32) -> Vec<Vec<u8>> {
-    let all = drain_bearer_outbound(Some(to_peer.clone()), max);
+    let all = drain_bearer_outbound_inner(
+        Some(to_peer.clone()),
+        max,
+        Some(mycena_core::bearer_transport::BearerMedium::Ble),
+    );
     all.into_iter()
         .filter(|item| {
             mycena_core::bearer_transport::decode_bearer_frame(&item.frame)

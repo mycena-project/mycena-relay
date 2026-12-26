@@ -93,6 +93,8 @@ pub async fn drain_bearer_outbound(
         .send(NodeCommand::DrainBearerOutbound {
             to_peer,
             max,
+            // BLE only, so WebRTC frames stay queued for the UI's sender.
+            medium: Some(mycena_l0_facade::bearer_transport::BearerMedium::Ble),
             reply: Some(tx),
         })
         .await;

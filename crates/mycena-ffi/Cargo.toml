@@ -26,7 +26,7 @@ uuid.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 tracing-android = "0.2"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }
 
 [build-dependencies]
 uniffi = { version = "0.28", features = ["build"] }

@@ -215,15 +215,21 @@ impl BearerMeshRouter {
         }
     }
 
+    /// Drains queued bearer frames. With `medium`, only that medium's queue is
+    /// touched, so each host sender (BLE, Wi-Fi Direct) takes only frames it can
+    /// send; without it, Wi-Fi Direct then BLE (legacy behaviour).
     pub fn drain_bearer_outbound(
         &mut self,
         to_peer: Option<&str>,
         max: usize,
+        medium: Option<BearerMedium>,
     ) -> Vec<(String, Vec<u8>, BearerMedium)> {
         let mut out = Vec::new();
-        self.drain_wifi_outbound(to_peer, max, &mut out);
+        if matches!(medium, None | Some(BearerMedium::WifiDirect)) {
+            self.drain_wifi_outbound(to_peer, max, &mut out);
+        }
         let remaining = max.saturating_sub(out.len());
-        if remaining > 0 {
+        if remaining > 0 && matches!(medium, None | Some(BearerMedium::Ble)) {
             for (peer, frame) in self.ble.drain_bearer_outbound(to_peer, remaining) {
                 out.push((peer, frame, BearerMedium::Ble));
             }
@@ -381,7 +387,7 @@ impl BearerTransport for BearerMeshRouter {
     }
 
     fn drain_outbound(&mut self, peer: &str, max: usize) -> Vec<Vec<u8>> {
-        let mut tagged = self.drain_bearer_outbound(Some(peer), max);
+        let mut tagged = self.drain_bearer_outbound(Some(peer), max, None);
         tagged.drain(..).map(|(_, f, _)| f).collect()
     }
 }
@@ -412,7 +418,7 @@ mod tests {
         router
             .queue_side_channel_wire("peerA".into(), &wire)
             .unwrap();
-        let drained = router.drain_bearer_outbound(None, 4);
+        let drained = router.drain_bearer_outbound(None, 4, None);
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].2, BearerMedium::Ble);
     }
@@ -429,9 +435,49 @@ mod tests {
         router
             .queue_side_channel_wire("peerA".into(), &wire)
             .unwrap();
-        let wifi = router.drain_bearer_outbound(None, 4);
+        let wifi = router.drain_bearer_outbound(None, 4, None);
         assert_eq!(wifi.len(), 1);
         assert_eq!(wifi[0].0, "peerA");
+        assert_eq!(wifi[0].2, BearerMedium::WifiDirect);
+    }
+
+    #[test]
+    fn draining_one_medium_leaves_other_media_queued() {
+        // Each host sender drains only its medium; before, a sender drained all
+        // media and dropped frames it could not send (e.g. WebRTC ate BLE frames).
+        let mut router = BearerMeshRouter::new();
+        router.set_peer_caps("wifiPeer", BearerWireVersion::V1, true);
+        router.set_peer_caps("blePeer", BearerWireVersion::V1, false);
+        let big = WireMessage::Data(DirectMessage {
+            envelope: Envelope::new("p".into(), None, vec![]),
+            body: "x".repeat(20 * 1024),
+        });
+        let small = WireMessage::Data(DirectMessage {
+            envelope: Envelope::new("p".into(), None, vec![]),
+            body: "hello".into(),
+        });
+        router
+            .queue_side_channel_wire("wifiPeer".into(), &big)
+            .unwrap();
+        router
+            .queue_side_channel_wire("blePeer".into(), &small)
+            .unwrap();
+
+        let ble = router.drain_bearer_outbound(None, 8, Some(BearerMedium::Ble));
+        assert!(!ble.is_empty());
+        assert!(ble
+            .iter()
+            .all(|(p, _, m)| *m == BearerMedium::Ble && p == "blePeer"));
+
+        let none_for_webrtc = router.drain_bearer_outbound(None, 8, Some(BearerMedium::WebRtc));
+        assert!(none_for_webrtc.is_empty());
+
+        let wifi = router.drain_bearer_outbound(None, 8, Some(BearerMedium::WifiDirect));
+        assert_eq!(
+            wifi.len(),
+            1,
+            "Wi-Fi Direct frame must survive the BLE drain"
+        );
         assert_eq!(wifi[0].2, BearerMedium::WifiDirect);
     }
 
@@ -461,7 +507,7 @@ mod tests {
         router
             .queue_side_channel_wire("peerB".into(), &wire)
             .unwrap();
-        let drained = router.drain_bearer_outbound(None, 4);
+        let drained = router.drain_bearer_outbound(None, 4, None);
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].2, BearerMedium::Ble);
     }
@@ -498,7 +544,7 @@ mod tests {
         router
             .queue_side_channel_wire("peerC".into(), &wire)
             .unwrap();
-        let drained = router.drain_bearer_outbound(None, 4);
+        let drained = router.drain_bearer_outbound(None, 4, None);
         assert_eq!(drained[0].2, BearerMedium::Ble);
     }
 

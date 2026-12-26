@@ -1259,11 +1259,20 @@ impl MeshTransport for Libp2pTransport {
         &mut self,
         to_peer: Option<&str>,
         max: usize,
+        medium: Option<mycena_core::bearer_transport::BearerMedium>,
     ) -> Vec<(String, Vec<u8>, mycena_core::bearer_transport::BearerMedium)> {
-        let mut out = self.webrtc.drain_outbound(to_peer, max);
+        use mycena_core::bearer_transport::BearerMedium;
+        let mut out = if matches!(medium, None | Some(BearerMedium::WebRtc)) {
+            self.webrtc.drain_outbound(to_peer, max)
+        } else {
+            Vec::new()
+        };
         let remaining = max.saturating_sub(out.len());
-        if remaining > 0 {
-            out.extend(self.bearer.drain_bearer_outbound(to_peer, remaining));
+        if remaining > 0 && medium != Some(BearerMedium::WebRtc) {
+            out.extend(
+                self.bearer
+                    .drain_bearer_outbound(to_peer, remaining, medium),
+            );
         }
         out
     }

@@ -2352,6 +2352,8 @@ async fn webrtc_drain_bearer_outbound(
         .send(NodeCommand::DrainBearerOutbound {
             to_peer: None,
             max: max as usize,
+            // WebRTC only: draining all media dropped BLE frames the UI cannot send.
+            medium: Some(mycena_l0_facade::bearer_transport::BearerMedium::WebRtc),
             reply: Some(tx),
         })
         .await

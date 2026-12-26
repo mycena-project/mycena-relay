@@ -157,6 +157,8 @@ namespace mycena {
   string? peer_id_from_ble_frame(bytes frame);
   sequence<BleOutboundFrame> drain_ble_outbound(string? to_peer, u32 max);
   sequence<BleOutboundFrame> drain_bearer_outbound(string? to_peer, u32 max);
+  /// Only frames for one medium (0 BLE, 1 Wi-Fi Direct, 3 WebRTC); other queues stay intact.
+  sequence<BleOutboundFrame> drain_bearer_outbound_medium(u8 medium, string? to_peer, u32 max);
   [Throws=MycenaException]
   void queue_bearer_bulk(string to_peer, bytes payload);
   void register_ble_link(string peer_id, string device_id);

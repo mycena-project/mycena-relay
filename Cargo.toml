@@ -75,3 +75,5 @@ zeroize = "1"
 
 [patch.crates-io]
 libp2p-gossipsub = { path = "third-party/libp2p-gossipsub" }
+# Mycena patch: mDNS only on multicast-capable, non point-to-point interfaces.
+libp2p-mdns = { path = "third-party/libp2p-mdns" }

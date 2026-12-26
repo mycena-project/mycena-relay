@@ -457,6 +457,9 @@ pub enum NodeCommand {
     DrainBearerOutbound {
         to_peer: Option<String>,
         max: usize,
+        /// Only drain this medium's queue. `None` drains all media, which drops
+        /// frames a caller cannot send — senders should always pass their medium.
+        medium: Option<mycena_core::bearer_transport::BearerMedium>,
         reply: Option<BearerOutboundReply>,
     },
     /// Queue a bulk payload for Wi‑Fi Direct (mini-app bundle, forced upgrade).
@@ -2004,11 +2007,12 @@ impl NodeRunner {
             NodeCommand::DrainBearerOutbound {
                 to_peer,
                 max,
+                medium,
                 reply,
             } => {
                 let drained = self
                     .transport
-                    .drain_bearer_outbound(to_peer.as_deref(), max);
+                    .drain_bearer_outbound(to_peer.as_deref(), max, medium);
                 if let Some(tx) = reply {
                     let _ = tx.send(drained);
                 }

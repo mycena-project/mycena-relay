@@ -367,10 +367,12 @@ pub trait MeshTransport: Send {
         Vec::new()
     }
     /// Drain encoded bearer frames (F2 side + F3 stream) for mesh hosts.
+    /// With `medium`, only that medium's frames are drained; the rest stay queued.
     fn drain_bearer_outbound(
         &mut self,
         _to_peer: Option<&str>,
         _max: usize,
+        _medium: Option<crate::bearer_transport::BearerMedium>,
     ) -> Vec<(String, Vec<u8>, crate::bearer_transport::BearerMedium)> {
         Vec::new()
     }

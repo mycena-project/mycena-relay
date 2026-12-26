@@ -150,3 +150,10 @@ The `fuzz/Cargo.lock` workspace and the desktop UI (`vite` ≥ 8.1.6) were updat
 | `zip` | 0.6.6 → 9.7.3 (RUSTSEC-2026-0367/0368/0369/0429/0545/0548 fixed) |
 | `plist` / `quick-xml` | 1.9.0 / 0.39.4 → 1.10.5 / 0.42.0; `tauri-winrt-notification` 0.7.2 → 0.8.1 drops quick-xml 0.37.5 (RUSTSEC-2026-0194/0195 fixed) |
 | `hickory-proto` 0.25.2 | RUSTSEC-2026-0118/0119 still unfixed on 0.25; review moved to 2027-03-31 together with the other libp2p-dns rows. Removal needs the libp2p 0.57 upgrade. |
+
+## Vendored libp2p-mdns (2026-12-26)
+
+`third-party/libp2p-mdns` (0.48.0, MIT) is patched via `[patch.crates-io]` so mDNS only
+runs on multicast-capable, non point-to-point interfaces (Android mobile data stayed
+active otherwise). See `third-party/libp2p-mdns/README-MYCENA.md`. Drop the patch when
+upstream offers an interface filter or when moving to libp2p 0.57 (re-apply there).

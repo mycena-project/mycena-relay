@@ -38,9 +38,7 @@ use mycena_l0_facade::volunteer::{
 use mycena_l0_facade::{
     decrypt_group, encrypt_for, encrypt_group, parse_x25519_public_hex, EncKey,
 };
-use mycena_l1_facade::{
-    ConnectivityMode, DirectMessage, NodeCommand, NodeHandle, SendPathError, WireMessage,
-};
+use mycena_l1_facade::{DirectMessage, NodeCommand, NodeHandle, SendPathError, WireMessage};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex, RwLock};
@@ -752,36 +750,44 @@ impl AppNode {
         }
         if let Some(e) = last_err {
             if peer_offline_send_error(&e) {
-                if self
+                // A relay hop only helps if a connected node carries Mycena
+                // traffic onward; the bootstrap relay does not. So the custody
+                // queue is the delivery guarantee in every connectivity mode
+                // (it used to be MeshOnly-only, so offline chat over the
+                // internet was reported as sent and then lost).
+                let relayed = self
                     .handle
                     .mesh_send_encrypted_direct(delivery_peer, plaintext.clone(), priority)
                     .await
-                    .is_ok()
-                {
-                    self.storage.save_chat(&to_peer, &chat)?;
-                    tracing::info!(
-                        "encrypted chat queued via relay toward {to_peer} ({} bytes)",
-                        body.len()
-                    );
-                    return Ok(EncryptionResult::Encrypted);
-                }
-                if self.handle.connectivity_mode().await == ConnectivityMode::MeshOnly {
-                    self.storage.save_chat(&to_peer, &chat)?;
-                    self.handle
-                        .enqueue_encrypted_direct_custody(
-                            to_peer.clone(),
-                            plaintext.clone(),
-                            priority,
-                            Some(chat.id.to_string()),
-                            body.clone(),
-                            OP_DIRECT_MESSAGE_SEND,
-                        )
-                        .await?;
-                    tracing::info!(
-                        "chat stored for DTN custody toward {to_peer} ({} bytes)",
-                        body.len()
-                    );
-                    return Ok(EncryptionResult::QueuedCustody);
+                    .is_ok();
+                let custody = self
+                    .handle
+                    .enqueue_encrypted_direct_custody(
+                        to_peer.clone(),
+                        plaintext.clone(),
+                        priority,
+                        Some(chat.id.to_string()),
+                        body.clone(),
+                        OP_DIRECT_MESSAGE_SEND,
+                    )
+                    .await;
+                match (custody, relayed) {
+                    (Ok(()), _) => {
+                        self.storage.save_chat(&to_peer, &chat)?;
+                        tracing::info!(
+                            "chat stored for DTN custody toward {to_peer} ({} bytes, relayed={relayed})",
+                            body.len()
+                        );
+                        return Ok(EncryptionResult::QueuedCustody);
+                    }
+                    (Err(ce), true) => {
+                        self.storage.save_chat(&to_peer, &chat)?;
+                        tracing::warn!("custody enqueue toward {to_peer} failed: {ce:#}");
+                        return Ok(EncryptionResult::Encrypted);
+                    }
+                    (Err(ce), false) => {
+                        tracing::warn!("custody enqueue toward {to_peer} failed: {ce:#}");
+                    }
                 }
             }
             return Err(e);
